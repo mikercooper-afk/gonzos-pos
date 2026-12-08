@@ -13,24 +13,38 @@
 // 2. Before each file: the current role holds that default in this database
 //    (pg_default_acl). Owning the tables is not the same thing: an ownership
 //    transfer does not move the default.
-// 3. After the file's SQL: the transaction is still the one the migrator
-//    opened. A file that ends it cannot be rolled back; the migrator says so
-//    and does not record it.
+// 3. After the file's SQL, and also when the file fails: the transaction is
+//    still the one the migrator opened. A file that ends it cannot be rolled
+//    back; the migrator says so, reads public.schema_migrations to say whether
+//    a record is there, and does not record it itself.
 // 4. Inside the file's transaction, after its record is inserted and deferred
-//    triggers have been made to run: check 0 again. Otherwise the file is
-//    rolled back.
-// 5. After the commit: check 0 again. A failure here is reported as what it
-//    is, an applied file that left a routine open, and check 0 stops later runs.
+//    triggers have been made to run: the record is read back (exactly this
+//    name and checksum), then check 0 again. Otherwise the file is rolled back.
+// 5. After the commit: the record is read back once more, and check 0 again.
+//    A failure here is reported as what it is, an applied file with no record
+//    or with a routine left open. Check 0 stops later runs while a routine is
+//    open.
 //
-// What this does not claim: checks 3 to 5 were written against the routes
-// review 7 found (COMMIT in a file, work deferred to commit, a hostile
-// operator on the search_path, a function in pg_catalog). Whether other routes
-// exist is for a reviewer to say; see docs/quality/defects.json. A file run by
-// a superuser can also do harm that no check here looks for.
+// Every word the migrator prints about a file (applied, not applied, recorded,
+// not recorded, committed) is read from the database first (review 8).
+//
+// What this does not claim:
+// - Checks 3 to 5 were written against the routes reviews 7 and 8 found (COMMIT
+//   in a file, also followed by an error; work deferred to commit; a hostile
+//   operator on the search_path; a function in pg_catalog; a rule or trigger
+//   on public.schema_migrations). Whether other routes exist is for a reviewer
+//   to say; see docs/quality/defects.json.
+// - A file can leave something behind that acts later, long after the migrator
+//   has exited 0 with nothing open: for example a SECURITY DEFINER trigger on
+//   any table that grants EXECUTE to PUBLIC when another role next writes to
+//   that table (review 8, R8-4). No check made while the migrator runs can see
+//   that. Only the next start reports it (check 0), so what a file does is
+//   still for a person to review before it is applied.
+// - A file run by a superuser can also do harm that no check here looks for.
 //
 // MIGRATIONS_DIR points the migrator at another directory. It exists for
 // tests/migrator.db.test.ts and mutation runs; deployments leave it unset.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
@@ -70,6 +84,10 @@ const OPEN_TO_PUBLIC = `
     and exists (select 1 from pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f'::pg_catalog."char", p.proowner))) a
                 where a.grantee ${EQ} 0::pg_catalog.oid and a.privilege_type ${EQ} 'EXECUTE'::pg_catalog.text)`;
 const MY_TRANSACTION = "select pg_catalog.pg_current_xact_id_if_assigned()::pg_catalog.text as id";
+// What became of a transaction id: committed, aborted or in progress.
+const FATE = "select pg_catalog.pg_xact_status($1::pg_catalog.xid8) as fate";
+// The record of one file, as stored.
+const RECORD = `select m.checksum::pg_catalog.text as checksum from public.schema_migrations m where m.name ${EQ} $1::pg_catalog.text`;
 if (!url) {
   console.error("migrate: MIGRATION_DATABASE_URL is not set");
   process.exit(2);
@@ -85,16 +103,33 @@ try {
 let applied = 0;
 // A guard query outside a file's transaction: its own short transaction with
 // the search_path forced.
-const guarded = async (sql) => {
+const guarded = async (sql, params = []) => {
   await client.query("BEGIN");
   try {
     await client.query("set local search_path = pg_catalog");
-    return (await client.query(sql)).rows;
+    return (await client.query(sql, params)).rows;
   } finally {
     await client.query("ROLLBACK");
   }
 };
 const openToPublic = (rows) => rows.map((r) => r.f).sort();
+// True only when the table holds exactly one record of this file with the
+// checksum the migrator computed.
+const isMine = (rows, checksum) => rows.length === 1 && rows[0].checksum === checksum;
+// For a file that ended the migrator's transaction: what is true now, read
+// from the database, in words. Nothing here is assumed from what the migrator
+// did or did not do itself.
+const aftermath = async (name, checksum, checked) => {
+  const rows = await guarded(RECORD, [name]);
+  const open = checked ? openToPublic(await guarded(OPEN_TO_PUBLIC)) : [];
+  return (rows.length === 0
+    ? " It is NOT recorded as applied,"
+    : ` A record for it IS in public.schema_migrations, not written by the migrator${isMine(rows, checksum) ? "" : " (with another checksum, so the next run will refuse the file as changed)"},`)
+    + (rows.length === 0 ? " but" : " and")
+    + " whatever it did before that point may be committed and cannot be rolled back here."
+    + (open.length > 0 ? ` Now executable by PUBLIC: ${open.join(", ")}.` : "")
+    + " Inspect the database before migrating again; a migration file must not end the transaction";
+};
 try {
   await client.query(
     "create table if not exists public.schema_migrations (name text primary key, checksum text not null, applied_at timestamptz not null default now())",
@@ -142,27 +177,57 @@ try {
     // Taking a transaction id now lets the migrator tell, after the file, whether
     // this is still the transaction it opened.
     const mine = (await client.query("select pg_catalog.pg_current_xact_id()::pg_catalog.text as id")).rows[0].id;
+    // A savepoint under a name the file cannot know. If the file fails, rolling
+    // back to it makes the transaction readable again, so the same question
+    // can be asked on the error path (review 8, R8-2).
+    const savepoint = `migrator_${randomBytes(12).toString("hex")}`;
+    await client.query(`savepoint ${savepoint}`);
     let committed = false;
     try {
-      await client.query(sql);
+      try {
+        await client.query(sql);
+      } catch (e) {
+        // Was this failure inside the migrator's own transaction? Only then
+        // does the rollback below undo everything the file did.
+        let stillMine = false;
+        try {
+          await client.query(`rollback to savepoint ${savepoint}`);
+          stillMine = (await client.query(MY_TRANSACTION)).rows[0].id === mine;
+        } catch {
+          // No such savepoint, or no transaction at all: not the migrator's.
+        }
+        await client.query("ROLLBACK");
+        if (stillMine) throw e;
+        const fate = (await guarded(FATE, [mine]))[0].fate;
+        throw new Error(
+          `migration ${name} failed (${e.message}) after it had `
+          + (fate === "committed"
+            ? "ended the migrator's transaction with a COMMIT inside the file."
+            : "ended the transaction the migrator opened: the migrator's transaction was no longer open when the file failed.")
+          + await aftermath(name, checksum, checked),
+        );
+      }
       const now = (await client.query(MY_TRANSACTION)).rows[0].id;
       if (now !== mine) {
         // The file ended the transaction (COMMIT, ROLLBACK, PREPARE TRANSACTION).
         // Nothing here can undo what it committed, so say what is true.
         await client.query("ROLLBACK");
-        const open = checked ? openToPublic(await guarded(OPEN_TO_PUBLIC)) : [];
         throw new Error(
-          `migration ${name} ended the migrator's transaction (a COMMIT, ROLLBACK or similar inside the file). It is NOT recorded as applied, but whatever it did before that point may be committed and cannot be rolled back here.`
-          + (open.length > 0 ? ` Now executable by PUBLIC: ${open.join(", ")}.` : "")
-          + " Inspect the database before migrating again; a migration file must not end the transaction",
+          `migration ${name} ended the migrator's transaction (a COMMIT, ROLLBACK or similar inside the file).`
+          + await aftermath(name, checksum, checked),
         );
       }
       await client.query("set local search_path = pg_catalog");
-      // The record goes in before the check, so a trigger on it cannot act after the check.
+      // The record goes in before the checks, so a trigger on it cannot act after them.
       await client.query("insert into public.schema_migrations (name, checksum) values ($1, $2)", [name, checksum]);
+      // Deferred triggers run now, inside the checks, not at commit after them.
+      await client.query("set constraints all immediate");
+      // A rule or trigger on the table can swallow or change the insert without
+      // an error, so the record is read back, not assumed (review 8, R8-1).
+      if (!isMine((await client.query(RECORD, [name])).rows, checksum)) {
+        throw new Error(`migration ${name} not applied: its record was not stored in public.schema_migrations as the migrator wrote it (a rule or trigger on that table can do this). The file is rolled back`);
+      }
       if (checked) {
-        // Deferred triggers run now, inside the check, not at commit after it.
-        await client.query("set constraints all immediate");
         const open = openToPublic((await client.query(OPEN_TO_PUBLIC)).rows);
         if (open.length > 0) {
           throw new Error(`migration ${name} not applied: it would leave ${open.join(", ")} executable by PUBLIC`);
@@ -171,19 +236,27 @@ try {
       await client.query("COMMIT");
       committed = true;
     } catch (e) {
+      // A second ROLLBACK is harmless where one was already sent above.
       if (!committed) await client.query("ROLLBACK");
       throw e;
     }
+    // A trigger can still defer work to the commit itself. That cannot be
+    // rolled back any more, so it is reported: a record that is gone, or a
+    // routine left open (check 0 then stops every later run).
+    const recorded = isMine(await guarded(RECORD, [name]), checksum);
+    const open = checked ? openToPublic(await guarded(OPEN_TO_PUBLIC)) : [];
+    if (!recorded || open.length > 0) {
+      throw new Error(
+        `migration ${name} IS applied`
+        + (recorded ? " and recorded" : ", but its record is NOT in public.schema_migrations as the migrator wrote it, so the next run would try to apply the file again")
+        + (open.length > 0 ? `, and its commit left ${open.join(", ")} executable by PUBLIC` : "")
+        + " (work deferred to the commit runs after the checks)."
+        + (open.length > 0 ? " Revoke it as the owning role; the migrator refuses to run until then." : "")
+        + (recorded ? "" : " Inspect the database before migrating again"),
+      );
+    }
     applied += 1;
     if (name === DEFAULTS_FROM) defaultsStored = true;
-    if (checked) {
-      // A trigger can still defer work to the commit itself. That cannot be
-      // rolled back any more, so it is reported, and check 0 stops every later run.
-      const open = openToPublic(await guarded(OPEN_TO_PUBLIC));
-      if (open.length > 0) {
-        throw new Error(`migration ${name} IS applied and recorded, and its commit left ${open.join(", ")} executable by PUBLIC (work deferred to the commit runs after the check). Revoke it as the owning role; the migrator refuses to run until then`);
-      }
-    }
   }
   console.log(`migrate: ${applied} applied, ${done.size} already in place`);
 } catch (e) {
