@@ -1,11 +1,10 @@
 // main: closes a sale or a return. Validates everything first, then writes the
-// sale, its lines, its payments and the audit event in one transaction. A
-// refusal writes nothing. Repeating a request with the same idempotency key
+// sale, its lines and its payments in one transaction, in which the database
+// writes the audit event. A refusal writes nothing. Repeating a request with the same idempotency key
 // posts nothing new; reusing a key for a different request is refused.
 import { createHash } from "node:crypto";
 import type pg from "pg";
 import { withTransaction } from "../../lib/db";
-import { appendAudit } from "../audit/audit";
 import { lineTotals, saleTotals, settle, type LineInput } from "./calc";
 
 export type CloseSaleInput = {
@@ -212,11 +211,7 @@ export async function closeSale(input: CloseSaleInput, now: Date): Promise<Close
       [saleId, now, String(totals.priceE5), String(totals.taxE5), String(totals.dueCents)],
     );
     const invoiceNumber = BigInt(closed.rows[0].invoice_number);
-    await appendAudit(client, {
-      venueId: input.venueId, actorId: input.staffUserId, action: isReturn ? "sale.returned" : "sale.closed",
-      detail: { lines: computed.length, payments: settled.payments.length, due_cents: Number(totals.dueCents), invoice_number: Number(invoiceNumber) },
-      occurredAt: now,
-    });
+    // The database writes the audit event of the closed sale itself, in this transaction (migration 0007).
 
     return {
       ok: true,
