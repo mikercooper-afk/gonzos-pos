@@ -25,6 +25,16 @@
 //    or with a routine left open. Check 0 stops later runs while a routine is
 //    open.
 //
+// 6. public.schema_migrations is the plain table the migrator takes it for
+//    (review 9, R9-1): an ordinary permanent table, the same one the run
+//    started with, with no row level security, rule or trigger, and name as
+//    its primary key. Checked at every start before the list of applied files
+//    is read from it; before each file, where it must also be owned by the
+//    migrating role; inside the file's transaction after the record is read
+//    back; and after the commit. A record read back by the session that wrote
+//    it proves only what that session sees: row level security or a view can
+//    show it to the migrator and to no one else.
+//
 // Every word the migrator prints about a file (applied, not applied, recorded,
 // not recorded, committed) is read from the database first (review 8).
 //
@@ -32,8 +42,12 @@
 // - Checks 3 to 5 were written against the routes reviews 7 and 8 found (COMMIT
 //   in a file, also followed by an error; work deferred to commit; a hostile
 //   operator on the search_path; a function in pg_catalog; a rule or trigger
-//   on public.schema_migrations). Whether other routes exist is for a reviewer
-//   to say; see docs/quality/defects.json.
+//   on public.schema_migrations), and check 6 against the two review 9 found
+//   (row level security; a view in its place). Whether other routes exist is
+//   for a reviewer to say; see docs/quality/defects.json.
+// - Check 6 looks at the table, not at its rows. A file that deletes or changes
+//   the records of earlier files is not detected here; the next run then fails
+//   on a missing or changed record.
 // - A file can leave something behind that acts later, long after the migrator
 //   has exited 0 with nothing open: for example a SECURITY DEFINER trigger on
 //   any table that grants EXECUTE to PUBLIC when another role next writes to
@@ -88,6 +102,20 @@ const MY_TRANSACTION = "select pg_catalog.pg_current_xact_id_if_assigned()::pg_c
 const FATE = "select pg_catalog.pg_xact_status($1::pg_catalog.xid8) as fate";
 // The record of one file, as stored.
 const RECORD = `select m.checksum::pg_catalog.text as checksum from public.schema_migrations m where m.name ${EQ} $1::pg_catalog.text`;
+// What public.schema_migrations is, from the catalog (check 6). No row when
+// nothing of that name exists.
+const STRUCTURE = `
+  select c.oid::pg_catalog.text as oid, c.relkind::pg_catalog.text as kind, c.relpersistence::pg_catalog.text as persistence,
+    r.rolname::pg_catalog.text as owner, current_user::pg_catalog.text as me, c.relrowsecurity as rls,
+    (select pg_catalog.count(*) from pg_catalog.pg_rewrite w where w.ev_class ${EQ} c.oid)::pg_catalog.int4 as rules,
+    (select pg_catalog.count(*) from pg_catalog.pg_trigger t where t.tgrelid ${EQ} c.oid)::pg_catalog.int4 as triggers,
+    exists (select 1 from pg_catalog.pg_index i
+            where i.indrelid ${EQ} c.oid and i.indisprimary and i.indnatts ${EQ} 1::pg_catalog.int2
+              and i.indkey[0] ${EQ} (select a.attnum from pg_catalog.pg_attribute a
+                                  where a.attrelid ${EQ} c.oid and a.attname ${EQ} 'name'::pg_catalog.name and not a.attisdropped)) as keyed
+  from pg_catalog.pg_class c join pg_catalog.pg_roles r on r.oid ${EQ} c.relowner
+  where c.oid ${EQ} pg_catalog.to_regclass('public.schema_migrations'::pg_catalog.text)`;
+const NOT_PLAIN = "the plain table the migrator keeps its records in";
 if (!url) {
   console.error("migrate: MIGRATION_DATABASE_URL is not set");
   process.exit(2);
@@ -116,6 +144,23 @@ const openToPublic = (rows) => rows.map((r) => r.f).sort();
 // True only when the table holds exactly one record of this file with the
 // checksum the migrator computed.
 const isMine = (rows, checksum) => rows.length === 1 && rows[0].checksum === checksum;
+// Check 6: everything about public.schema_migrations that is not as the
+// migrator needs it, in words; empty when it is the plain table. oid is the
+// table the run started with and owner the migrating role, where known.
+const notPlain = (rows, oid, owner) => {
+  const t = rows[0];
+  if (!t) return ["it does not exist"];
+  const found = [];
+  if (t.kind !== "r") found.push(`it is not an ordinary table (pg_class.relkind is ${t.kind})`);
+  if (t.persistence !== "p") found.push("it is not a permanent table");
+  if (oid !== undefined && t.oid !== oid) found.push("it is not the table the migrator started with");
+  if (owner !== undefined && t.owner !== owner) found.push(`it is owned by ${t.owner}, not by ${owner}`);
+  if (t.rls) found.push("row level security is on");
+  if (t.rules > 0) found.push(`it has ${t.rules} rule${t.rules === 1 ? "" : "s"}`);
+  if (t.triggers > 0) found.push(`it has ${t.triggers} trigger${t.triggers === 1 ? "" : "s"}`);
+  if (!t.keyed) found.push("name is not its primary key");
+  return found;
+};
 // For a file that ended the migrator's transaction: what is true now, read
 // from the database, in words. Nothing here is assumed from what the migrator
 // did or did not do itself.
@@ -136,6 +181,14 @@ try {
   );
   // One migrator at a time.
   await client.query("select pg_catalog.pg_advisory_lock(7265001)");
+  // Check 6, at every start: the list of applied files is only read from the
+  // plain table. The table found now is the one every later check expects.
+  const table = await guarded(STRUCTURE);
+  const atStart = notPlain(table);
+  if (atStart.length > 0) {
+    throw new Error(`nothing applied: public.schema_migrations is not ${NOT_PLAIN} (${atStart.join("; ")}). Inspect the database before migrating`);
+  }
+  const recordsOid = table[0].oid;
   const done = new Map(
     (await client.query("select name, checksum from public.schema_migrations")).rows.map((r) => [r.name, r.checksum]),
   );
@@ -172,6 +225,15 @@ try {
         throw new Error(`migration ${name} not applied: ${mine.me} has no default privilege in this database that keeps new functions from PUBLIC, so a function it creates would be executable by everyone. Run migrations as the role that ran ${DEFAULTS_FROM}`);
       }
     }
+    // Check 6, before the file: the same plain table, owned by the role that
+    // is about to migrate. That role is the owner expected after the file too,
+    // whatever role the file leaves the session in.
+    const before = await guarded(STRUCTURE);
+    const me = before[0]?.me;
+    const unfit = notPlain(before, recordsOid, me);
+    if (unfit.length > 0) {
+      throw new Error(`migration ${name} not applied: public.schema_migrations is not ${NOT_PLAIN} (${unfit.join("; ")}). The file was not run`);
+    }
     const checked = defaultsStored || name === DEFAULTS_FROM;
     await client.query("BEGIN");
     // Taking a transaction id now lets the migrator tell, after the file, whether
@@ -192,6 +254,9 @@ try {
         let stillMine = false;
         try {
           await client.query(`rollback to savepoint ${savepoint}`);
+          // Defence in depth (review 9, R9-3): a file cannot name the savepoint
+          // (96 random bits), so a rollback to it that succeeds already means
+          // the migrator's transaction. No test tells the two apart.
           stillMine = (await client.query(MY_TRANSACTION)).rows[0].id === mine;
         } catch {
           // No such savepoint, or no transaction at all: not the migrator's.
@@ -227,11 +292,19 @@ try {
       if (!isMine((await client.query(RECORD, [name])).rows, checksum)) {
         throw new Error(`migration ${name} not applied: its record was not stored in public.schema_migrations as the migrator wrote it (a rule or trigger on that table can do this). The file is rolled back`);
       }
-      if (checked) {
-        const open = openToPublic((await client.query(OPEN_TO_PUBLIC)).rows);
-        if (open.length > 0) {
-          throw new Error(`migration ${name} not applied: it would leave ${open.join(", ")} executable by PUBLIC`);
-        }
+      // Check 6: the record just read back is only a record if the thing it was
+      // read from is the plain table every other session reads (review 9, R9-1).
+      // Both findings are reported together, so neither hides the other.
+      const changed = notPlain((await client.query(STRUCTURE)).rows, recordsOid, me);
+      const open = checked ? openToPublic((await client.query(OPEN_TO_PUBLIC)).rows) : [];
+      if (changed.length > 0 || open.length > 0) {
+        throw new Error(
+          `migration ${name} not applied:`
+          + (changed.length > 0 ? ` after it, public.schema_migrations is not ${NOT_PLAIN} (${changed.join("; ")}), so a record read back here may not be what a later run or another session reads` : "")
+          + (changed.length > 0 && open.length > 0 ? "; and" : "")
+          + (open.length > 0 ? ` it would leave ${open.join(", ")} executable by PUBLIC` : "")
+          + (changed.length > 0 ? ". The file is rolled back" : ""),
+        );
       }
       await client.query("COMMIT");
       committed = true;
@@ -241,18 +314,36 @@ try {
       throw e;
     }
     // A trigger can still defer work to the commit itself. That cannot be
-    // rolled back any more, so it is reported: a record that is gone, or a
-    // routine left open (check 0 then stops every later run).
-    const recorded = isMine(await guarded(RECORD, [name]), checksum);
+    // rolled back any more, so it is reported: a record that is gone, unreadable or changed
+    // (review 9, R9-2: the two are told apart, the next run differs), a record
+    // table that is no longer plain, or a routine left open (check 0 then
+    // stops every later run, and check 6 does the same for the table).
+    // The table may not even be readable any more (dropped at the commit).
+    let stored = [];
+    let unreadable = "";
+    try {
+      stored = await guarded(RECORD, [name]);
+    } catch (e) {
+      unreadable = e.message;
+    }
+    const recorded = isMine(stored, checksum);
+    const changed = notPlain(await guarded(STRUCTURE), recordsOid, me);
     const open = checked ? openToPublic(await guarded(OPEN_TO_PUBLIC)) : [];
-    if (!recorded || open.length > 0) {
+    if (!recorded || changed.length > 0 || open.length > 0) {
       throw new Error(
         `migration ${name} IS applied`
-        + (recorded ? " and recorded" : ", but its record is NOT in public.schema_migrations as the migrator wrote it, so the next run would try to apply the file again")
+        + (recorded
+          ? " and recorded"
+          : unreadable
+            ? `, but its record cannot be read from public.schema_migrations (${unreadable})`
+          : stored.length === 0
+            ? ", but its record is NOT in public.schema_migrations, so the next run would try to apply the file again"
+            : ", but its record in public.schema_migrations is not the one the migrator wrote (it has another checksum), so the next run will refuse the file as changed")
+        + (changed.length > 0 ? `, and public.schema_migrations is no longer ${NOT_PLAIN} (${changed.join("; ")}), so a later run or another session may not read what this one reads` : "")
         + (open.length > 0 ? `, and its commit left ${open.join(", ")} executable by PUBLIC` : "")
         + " (work deferred to the commit runs after the checks)."
         + (open.length > 0 ? " Revoke it as the owning role; the migrator refuses to run until then." : "")
-        + (recorded ? "" : " Inspect the database before migrating again"),
+        + (recorded && changed.length === 0 ? "" : " Inspect the database before migrating again"),
       );
     }
     applied += 1;
