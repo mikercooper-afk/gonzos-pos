@@ -12,7 +12,9 @@ Status: not started, built, verified, differs. Verified means the same inputs ga
 | 6 | Price books | price_books | not started | |
 | 7 | Promotions (happy hour, weekday specials) | promotions | not started | |
 | 8 | Sale: open tab, lines, discounts, close | sales | not started | |
+| 8a | Sale arithmetic: ex-VAT price, line tax, totals, amount due | sales, line_items | built | 20 live figures reproduced in tests/parity/sale_arithmetic.test.ts; independent review pending |
 | 9 | Payment types and split payment | payment_types, sale payments | not started | |
+| 9a | Settling: split tender, change as negative Cash, refunds | sale payments | built | Live multi-payment figures reproduced; independent review pending |
 | 10 | Voids, returns and corrections (negative quantities) | sales statuses | not started | |
 | 11 | Receipts and reprints | registers receipt settings | not started | |
 | 12 | Register closure and cash up | register closures (back office) | not started | |

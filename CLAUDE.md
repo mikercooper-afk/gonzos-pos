@@ -23,7 +23,7 @@ DATABASE_URL=<same> npm test
 
 ## Invariants
 
-1. All money is integer cents (bigint in the database, `Cents` in code). No float or numeric money.
+1. All money is integers. What a customer pays and every tender is in cents. Ex-VAT prices and tax are in E5 (0.00001 rand), as Lightspeed holds them; quantities are in thousandths. bigint in the database. No float or numeric money.
 2. venue_id on every table.
 3. audit_event is append-only: no update, delete or truncate, for any role.
 4. UTC storage, SAST display.

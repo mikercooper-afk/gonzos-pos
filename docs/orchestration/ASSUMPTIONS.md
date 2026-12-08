@@ -13,3 +13,7 @@ Choices made without asking Mike. Newest at the bottom. Each has a date, the cho
 | 2026-12-08 | The Lightspeed tax "Standard Rate" with rate -0.15 is not reproduced | Negative rate looks like a setup error; logged as differs when the taxes row is built |
 | 2026-12-08 | Next.js is added with the first screen slice, not in the scaffold | Keeps the foundation small and fast to test |
 | 2026-12-08 | Vitest pinned to 4.1.12 with legacy-peer-deps | Earlier versions carry open advisories; npm 10.9 fails to resolve the tree otherwise |
+| 2026-12-08 | Ex-VAT prices and tax are held as integers in units of 0.00001 rand (E5); quantities in thousandths; only the amount due and tenders are in cents | Lightspeed holds five decimals on unit price and tax; see docs/reference/2026-12-08-sale-arithmetic.md |
+| 2026-12-08 | Rounding is half away from zero at every step | No tie observed in Lightspeed; to be tested in P2 |
+| 2026-12-08 | Line tax is line price x rate at five decimals (the tax_components figure) | 320 of 320 lines agree; one fractional line differs by a third of a cent on the other field |
+| 2026-12-08 | Change and cash back are recorded as a negative Cash payment | Seen on multi-payment sales |
