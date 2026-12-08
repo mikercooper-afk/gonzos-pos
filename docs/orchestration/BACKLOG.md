@@ -5,10 +5,12 @@ Highest priority first. One item per run. Tick an item only when its branch has 
 ## Open review findings (do these before anything else)
 
 - [x] V1. Independent review of migration 0005 and run 6. Done: review 4 (APPROVE WITH FINDINGS); its N1, N6, N7 fixed in run 7 and checked by review 5.
-- [ ] V2. Review 5 findings: tests for the seven F4 survivors; migrator checks before every file that it runs as the role owning public.sale (F2); a test that only sale_refuse_change_when_final is a definer function; F6 comment. Then R3-5 with N3 and N4: database rules for inactive product, payment type and staff, payment signs, totals on open and voided sales, and dates; decide whether closing moves behind one definer function.
-- [ ] V3. R3-7: lock order on an open sale. R3-8: tax rate backfill check. R3-11: overflow as a fault. N5: advisory lock stalls. N2: re-assert the temporary-object revoke when the migrator runs.
+- [x] V2a. Review 5 findings F4 and F6, and the F2 migrator check. Done in run 8, checked by review 6 (APPROVE WITH FINDINGS): F4 and F6 verified fixed, F2 only partly (R6-1).
+- [ ] V2b. Review 6 findings, first: R6-1 (medium) and R6-2: make the migrator assert the real property. Inside each file's transaction, after the file's SQL, refuse to commit if any function in public is executable by PUBLIC, and before the file check that the current role has the pg_default_acl entry. Tests for both reproductions (reassign owned; set role inside a file). R6-3: tests that pin `public.` and current_user. R6-4: the migrator test must not leave a superuser login behind (create it nologin until needed or use a non-superuser with explicit grants, add a child timeout, correct the header). R6-6 message. New reviewer.
+- [ ] V2c. R3-5 with N3 and N4: database rules for inactive product, payment type and staff, payment signs, totals on open and voided sales, and dates; decide whether closing moves behind one definer function.
+- [ ] V3. R3-7: lock order on an open sale. R3-8: tax rate backfill check. R3-11: overflow as a fault. N5: advisory lock stalls. N2: re-assert the temporary-object revoke when the migrator runs. R6-5: schema-qualify the migrator's own table and pin its search_path.
 - [ ] V4. R3-9: the eight review 3 mutants not yet re-run. F3: a stronger check of schema names than the regex.
-- [ ] V5. Lightspeed access for hourly runs: run 7 had none (no token, host refused by the workspace network). Until it works, no parity row can be verified. Needs Mike to allow the host or set the token in the environment; do not ask, keep building and mark rows built.
+- [ ] V5. Lightspeed access for hourly runs: runs 7 and 8 had none (no token, host not reachable from the workspace network). Until it works, no parity row can be verified. Needs Mike to allow the host or set the token in the environment; do not ask, keep building and mark rows built.
 
 ## Foundations
 

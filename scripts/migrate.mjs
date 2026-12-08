@@ -1,12 +1,21 @@
 // main: applies db/migrations/*.sql in name order to native PostgreSQL.
 // Each file runs in its own transaction. An applied file whose content has
 // changed is refused, never re-run.
+//
+// Every file is applied as the role that owns public.sale, or not at all: the
+// default that keeps new functions from PUBLIC (migration 0006) is stored for
+// that role only, so a function created by anyone else would be executable by
+// everyone. The check is repeated before each file. Before the sale table
+// exists there is nothing to own and the files run as the connected role.
+//
+// MIGRATIONS_DIR points the migrator at another directory. It exists for
+// tests/migrator.db.test.ts; deployments leave it unset.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
 
-const dir = join(import.meta.dirname, "..", "db", "migrations");
+const dir = process.env.MIGRATIONS_DIR || join(import.meta.dirname, "..", "db", "migrations");
 const url = process.env.MIGRATION_DATABASE_URL;
 if (!url) {
   console.error("migrate: MIGRATION_DATABASE_URL is not set");
@@ -44,6 +53,12 @@ try {
     if (done.has(name)) {
       if (done.get(name) !== checksum) throw new Error(`migration ${name} changed after it was applied`);
       continue;
+    }
+    const owner = (await client.query(
+      "select r.rolname as owner, r.rolname = current_user as mine, current_user as me from pg_catalog.pg_class c join pg_catalog.pg_roles r on r.oid = c.relowner where c.oid = pg_catalog.to_regclass('public.sale')",
+    )).rows[0];
+    if (owner && !owner.mine) {
+      throw new Error(`migration ${name} not applied: connected as ${owner.me}, which does not own public.sale (owner is ${owner.owner}). Run migrations as the owning role`);
     }
     await client.query("BEGIN");
     try {

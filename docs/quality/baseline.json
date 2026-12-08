@@ -1,5 +1,5 @@
 {
-  "measured_at": "2026-12-08 run 7 (hourly), commit 25db328",
+  "measured_at": "2026-12-08 run 8 (hourly), commit 74050cdebca62c6e3e97d06f33aac6a59188f891",
   "environment": {
     "node": "22.23.5",
     "npm": "10.9.9",
@@ -13,11 +13,11 @@
     "npx vitest run"
   ],
   "results": {
-    "npm_audit_vulnerabilities": "unknown (not re-run in run 7; 0 when last measured)",
+    "npm_audit_vulnerabilities": "unknown (not re-run in run 8; 0 when last measured)",
     "typecheck_errors": 0,
     "migrations_applied": 6,
-    "test_files_passed": 6,
-    "tests_passed": 190,
+    "test_files_passed": 8,
+    "tests_passed": 206,
     "tests_failed": 0,
     "tests_todo": 0
   },
@@ -46,6 +46,11 @@
       "scope": "migration 0006, replaced functions and review 4 survivors (run 7)",
       "eligible": 19,
       "killed": 19
+    },
+    {
+      "scope": "migration 0006 function bodies (9) and scripts/migrate.mjs owner check (6), run 8",
+      "eligible": 15,
+      "killed": 15
     }
   ],
   "unknown": [
@@ -72,7 +77,7 @@
         "low": 5
       }
     },
-    "re_review_of_fixes": "run 6 reviewed by review 4; run 7 reviewed by review 5",
+    "re_review_of_fixes": "run 6 reviewed by review 4; run 7 by review 5; run 8 by review 6",
     "review_2": {
       "commit": "2c8a6ad6caa128e654c05839772fa37709b0310a",
       "verdict": "APPROVE WITH FINDINGS",
@@ -134,13 +139,30 @@
         "eligible": 32,
         "killed": 22
       }
+    },
+    "review_6": {
+      "commit": "74050cdebca62c6e3e97d06f33aac6a59188f891",
+      "reviewer": "ae08ef597953fa8c6",
+      "verdict": "APPROVE WITH FINDINGS",
+      "findings": {
+        "critical": 0,
+        "high": 0,
+        "medium": 1,
+        "low": 5
+      },
+      "reviewer_mutants": {
+        "eligible": 44,
+        "killed": 38,
+        "survived_real": 2,
+        "survived_equivalent_or_contrived": 4
+      }
     }
   },
   "open_defects": {
     "unknown": 1,
-    "medium": 2,
-    "low": 12,
-    "note": "counted from defects.json entries whose status starts with OPEN; no critical or high fix is unreviewed"
+    "medium": 3,
+    "low": 14,
+    "note": "counted from defects.json entries whose status starts with OPEN (case-insensitive); F2 is partly fixed and carried by R6-1; no critical or high is open"
   },
-  "lightspeed_access": "none in run 7 (no token, host refused by the workspace network)"
+  "lightspeed_access": "none in run 8 (no token; plain request to the store got no HTTP response, code 000)"
 }

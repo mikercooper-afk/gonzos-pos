@@ -1,5 +1,5 @@
 // Review 4 (8 December 2026): the default privilege on new functions, schema
-// names inside rule functions, and the four reviewer mutants that survived.
+// names inside rule functions, and the five reviewer mutants that survived.
 // Direct SQL as the application login unless a comment says otherwise.
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";

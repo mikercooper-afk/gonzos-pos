@@ -134,3 +134,41 @@ One entry per run. Real identities and measured results only.
 - Next run should do first, in this order:
   1. Review 5's findings are tests and one migrator check, with no reviewed fix outstanding. Do V2 as the slice: tests for the seven F4 survivors, a check in scripts/migrate.mjs that the connected role owns public.sale before every file (F2), a catalog test that only sale_refuse_change_when_final is a definer function, and fix the F6 comment. Then R3-5 with N3 and N4 (database rules for inactive product, payment type and staff, payment signs, totals on open and voided sales, dates). Get a new reviewer for it.
   2. Check Lightspeed access first (ENVIRONMENT.md). If the store is still refused by the network, say so again in the ledger: parity rows cannot move to verified from an hourly run until the host is allowed or a token is provided in the environment.
+
+## 2026-12-08, run 8 (second hourly run): review 5 findings F2, F4, F6
+
+- Worker: hourly scheduled session `session_01PiasTs4c4SDNtoJ6NxGWKn`. One builder. Branch `fix/review-5-tests-and-migrator-owner`, commit `74050cdebca62c6e3e97d06f33aac6a59188f891`.
+- Lightspeed access: none. `LS_PERSONAL_TOKEN` not set; the plain request to the store returned no HTTP response (curl code 000). No parity row could be verified. Nothing in this slice depended on Lightspeed behaviour, so no reference note was added.
+- Baseline before work, commit `cac43b9`: `npm ci`, `npm run typecheck` clean, `npm run migrate` 6 applied to an empty database, `npm test` 190 passed, 0 failed (6 files). PostgreSQL 16.15, Node 22.23.5.
+- Branches reviewed: `develop`, `fix/review-3-database-boundary`, `fix/review-4-default-privileges`. Both fix branches are merged; no failures or reverts.
+- Slice (backlog V2, first part):
+  - F4: tests/review5.db.test.ts, 12 tests: a sale inserted as VOIDED, as CLOSED, with an invoice number or with a sale date is refused by the trigger (owner connection, message and code matched); a line or payment of an open sale can be deleted and is gone; of a closed or voided sale it cannot; exactly one function in public is a definer function. Written first; 11 passed at once as expected of tests for surviving mutants, 1 failed from a fault in the test (a column that does not exist), corrected. Their value was then measured by mutation, below.
+  - F2: scripts/migrate.mjs checks before every unapplied file that the connected role owns public.sale and refuses the file otherwise. `MIGRATIONS_DIR` points the migrator at another directory, for tests. tests/migrator.db.test.ts, 4 tests, runs the migrator as a child process on its own database; 3 of 4 failed before the change, for the intended reason.
+  - F6: comment corrected.
+  - No migration added or changed.
+- Results: typecheck clean; 206 tests passed, 0 failed (8 files), three runs in a row.
+- Mutation pass (builder), 15 eligible, 15 killed first time, plus two controls that passed. Nine on the two function bodies of migration 0006, each applied to a fresh database with the full suite (the seven F4 mutants, plus a voided parent treated as open, plus only CLOSED refused on insert). Six on the migrator check, each in a copy of the repo (check removed, inverted, first file only, wrong table, `true as mine`, MIGRATIONS_DIR ignored).
+- Claimed, under review at the time of the commit: that the migrator can no longer create a function PUBLIC can execute. Review 6 broke this claim. See below.
+
+## 2026-12-08, review 6 (independent): APPROVE WITH FINDINGS
+
+- Reviewer: subagent `ae08ef597953fa8c6`, launched by the run 8 session, new to the code, worked in a clone at /tmp/review6 with its own databases and roles. Reviewed commit `74050cdebca62c6e3e97d06f33aac6a59188f891`.
+- What it ran: typecheck (clean) and the full suite on a fresh database (206 passed); each new test file 10 times (all passed); nine migrator attack scenarios with catalog queries; 44 mutants, each on a fresh copy and a fresh database; an em dash scan (none).
+- F4 verified fixed: all seven mutants re-run and killed by tests/review5.db.test.ts. F6 verified fixed.
+- F2 NOT closed. Finding 1 (medium, R6-1): after `reassign owned` or `alter table public.sale owner to`, the new owner passes the check, has no pg_default_acl entry, and a function created by a migration is executable by PUBLIC; the application login called it. Finding 2 (low, R6-2): a file that does `set role`, creates a function and resets the role has the same result.
+- Other findings, all low: R6-3 two real surviving mutants of the check (lookup without `public.`; session_user for current_user); R6-4 the migrator test needs a superuser, creates a superuser login, and leaks it, its database and a temp directory when killed hard; R6-5 the check is skipped when public.sale does not exist and the migrator uses unqualified names (predates this run); R6-6 an error message names db/migrations when MIGRATIONS_DIR is set.
+- Reviewer mutants: migrator 17 eligible, 14 killed, 3 survived (2 real, 1 contrived). Migration 0006 bodies 27 eligible, 24 killed, 3 survived, all equivalent in outcome. Total 44 eligible, 38 killed.
+- Behaved correctly under attack: a member of the owning role without SET ROLE is refused; with `options=-c role=<owner>` it is accepted and the function is withheld from PUBLIC; a non-superuser owner migrates an empty database and gets the default; MIGRATIONS_DIR keeps the missing-file, ordering and changed-file refusals.
+- Not checked by the reviewer: the window between the owner check and BEGIN; the wrong-password message; CI on GitHub.
+- Note: the reviewer ran `pkill -9` on a pattern matching any vitest worker. The builder had no suite running at the time. It reported the cluster left with only gonzos_test and the three expected roles.
+
+## 2026-12-08, run 8 close
+
+- Merged `fix/review-5-tests-and-migrator-owner` into `develop` after review 6. The merged code is the reviewed commit; only records were added after it. The review's findings are NOT fixed in this run, so there is no unreviewed fix in `develop`. Pushed both.
+- Correction to this run's claim: the owner check narrows F2 but does not close it. F2 is recorded as partly fixed and carried by R6-1.
+- Parity rows changed: none. 0 rows verified against Lightspeed; this run had no Lightspeed access.
+- Playbook: rule 17 added (a guard checks the property that matters, and asserts the outcome where it can).
+- Next run should do first, in this order:
+  1. Check Lightspeed access (ENVIRONMENT.md) and record the result.
+  2. V2b: fix R6-1 and R6-2 test first. In scripts/migrate.mjs, inside each file's transaction after the file's SQL, refuse to commit if any function in public is executable by PUBLIC; before the file, require the current role's pg_default_acl entry (namespace 0, functions, no PUBLIC execute) once public.sale exists. Reproduce both of review 6's cases as tests (reassign owned to a role with no default; `set role` inside a file). Add tests that kill the two R6-3 mutants. Fix R6-4 (no superuser login left behind, child timeout, honest header) and R6-6. Mutation pass, then a new reviewer, briefed to kill only its own process ids.
+  3. Only then V2c (R3-5 with N3 and N4).

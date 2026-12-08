@@ -24,7 +24,9 @@ npm ci && npm run typecheck && npm run migrate && node scripts/provision-app-log
 
 Sales cannot be deleted, so the scratch database grows with every test run. It is disposable: it lives only in the workspace.
 
-Two protections are settings of the database itself, not rows in it: the revoke of temporary objects (migration 0005) and the default privilege that keeps new functions from PUBLIC (migration 0006). A database made by any route other than running the migrations must be checked for both: `create database ... template` keeps the second and loses the first. Run migrations as the role that owns the tables. For mutation runs, give each mutant its own freshly migrated database.
+Two protections are settings of the database itself, not rows in it: the revoke of temporary objects (migration 0005) and the default privilege that keeps new functions from PUBLIC (migration 0006). A database made by any route other than running the migrations must be checked for both: `create database ... template` keeps the second and loses the first. Run migrations as the role that owns the tables. For mutation runs, give each mutant its own freshly migrated database: copy db/migrations, change one thing in the copy, and run the migrator with `MIGRATIONS_DIR` pointing at the copy (the variable exists for tests and mutation runs only).
+
+The migrator refuses to apply a file unless the connected role owns public.sale. That is not yet the whole protection (defects R6-1, R6-2): do not transfer table ownership between roles until it is.
 
 ## Lightspeed
 
