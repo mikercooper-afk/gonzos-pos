@@ -17,3 +17,8 @@ Dated entries, newest at the bottom.
 - Trigger rules that read other rows are only sound at read committed. The database now refuses other isolation levels for sale writes.
 - The builder wrote in the ledger that a boundary was complete before a reviewer had attacked it. Claims about security boundaries are written as claims under review until a reviewer has tried to break them.
 - Three review rounds each found something the previous fix introduced or missed. Fixing review findings is new code and gets its own review, every time.
+- `alter default privileges in schema X revoke ...` cannot take away a built-in default; it stored nothing and nothing said so. Only the form without a schema changes the default, and it is stored per database and per creating role (`pg_default_acl`). After any privilege statement, read the catalog back in a test.
+- Default privileges and database ACLs are settings of one database, not of the cluster. The builder assumed cluster-wide and briefed a reviewer that way; the reviewer checked `pg_class.relisshared` and corrected it. State where a setting lives only after reading it from the catalog.
+- First hourly run: the reviewer subagents took about 15 and 12 minutes each. One review of the last fix plus one small fix slice plus its review fills the hour. Keep fix slices to what one review found.
+- The hourly workspace had no route to the Lightspeed store (network refusal, no token). Parity verification cannot happen from these runs until that changes.
+- A test that shows a statement is blocked by waiting a fixed time is only sound if its final assertion fails when the lock is absent. Review 5 ran both such tests 50 times, 25 under load, with no failure.

@@ -92,3 +92,45 @@ One entry per run. Real identities and measured results only.
 - Results: 5 migrations apply to an empty database; typecheck clean; 174 tests passed, 0 failed (5 files).
 - Revert checks on a scratch database: 7 single reversions of the new protections (temporary privilege, both search paths, public execute, each of the three isolation guards). 7 of 7 made the suite fail.
 - Independent review of this commit: PENDING. The first job of the next cycle is to have a new reviewer check this fix, with the same attacks review 3 used, before any new feature work.
+
+## 2026-12-08, review 4 (independent): APPROVE WITH FINDINGS
+
+- Reviewer: subagent `a9d625d3c706c1194`, launched by the hourly run 7 session, new to the code, read-only (worked in /tmp/review4). Reviewed commit `ebffa24` (run 6, migration 0005).
+- What it ran: typecheck and the 174-test suite (passed); about 190 direct statements as the application login and 45 as the owner; about 75 two-connection isolation and return probes; 300 concurrent direct closes, 30 and 40 concurrent returns, 25 void-race rounds; 47 mutants plus a control, each on a fresh database.
+- Review 3 findings: R3-1, R3-2, R3-3 and R3-4 verified fixed. R3-6 verified fixed for voided returns; an open return still reserves the quantity, as documented.
+- Financial verification: its own reference in exact rational arithmetic, 6,000 random cases (4,132 sales, 1,868 returns, 17,808 lines). calc.ts: 71,616 comparisons, 0 mismatches. closeSale and stored rows: 95,808 comparisons, 0 mismatches. Invoices 1 to 6000 with no gap or repeat.
+- Reviewer mutants: 47 eligible, 42 killed, 5 survived (one already known under R3-9).
+- New findings: N1 medium (the per-schema default privilege revoke in 0005 stored nothing, so a later function would be executable by everyone); N2 low (a copy of the database made with `create database ... template` loses the temporary-object revoke); N3 low (a voided or open sale can store invented totals); N4 low (direct posting accepts any dates); N5 low (the application login can stall returns and the migrator with advisory locks); N6 low (two functions read `sale` without the schema); N7 low (four new surviving mutants).
+- Confirmed still open as documented: R3-5, R3-7, R3-8, R3-OWNER. Of the ten R3-9 mutants only one was re-run (still survives). R3-11 not reproduced through closeSale.
+- Not checked by the reviewer: prepared transactions (disabled on the server), dump and restore for N2, R2-2, the two scripts beyond running them.
+
+## 2026-12-08, run 7 (first hourly run): fixes from review 4
+
+- Worker: hourly scheduled session `session_01PiasTryn5vZH2FHeAo2phx`. One builder. Branch `fix/review-4-default-privileges`, commit `25db328e6dec458468db3177971b3d7f906da63a`.
+- Lightspeed access: none. No `LS_PERSONAL_TOKEN`, and the plain request to the store was refused by the workspace network (host not allowed). No parity row could be verified. Nothing in this slice depended on Lightspeed behaviour.
+- Baseline before work, commit `ebffa24`: `npm ci`, `npm run typecheck` clean, `npm run migrate` 5 applied, `npm test` 174 passed, 0 failed (5 files). PostgreSQL 16, Node 22.23.5.
+- Branches reviewed: only `develop` and `fix/review-3-database-boundary` exist on the remote and both pointed at `ebffa24`. No failures or reverts to note.
+- Slice (backlog V1, then review 4 findings N1, N6, N7): migration 0006 revokes the default EXECUTE on functions for the owner role with no schema named, refuses to run as a role that does not own the tables, and replaces sale_must_start_saved and sale_child_refuse_when_final with `public.sale` named in full. New file tests/database_boundary.db.test.ts, written first: 4 of its first 10 tests failed before the migration (3 for the intended reason, 1 from a fault in the test, corrected).
+- Results: 6 migrations apply to an empty database and over the existing one; typecheck clean; 190 tests passed, 0 failed (6 files), three runs in a row.
+- Mutation pass (builder): 19 mutants, each on a fresh database: 6 on migration 0006's protections, the 5 reviewer survivors plus 2 variants, 6 on the replaced function bodies. 15 killed first time. 4 survivors (void keeping an invoice number, the parent share lock, a return naming a return at the database, a sale inserted with totals) each killed by a new test. Final 19 of 19. Not counted: removing the two `revoke execute` lines in 0006 is equivalent, and the owner guard cannot be exercised with one role.
+- Correction: the builder's mutation harness assumed default privileges are stored for the whole cluster and ran `alter default privileges` in the `postgres` maintenance database of the workspace. Review 5 showed they are stored per database. The statement there did nothing useful and affected no result; the workspace is disposable.
+- Not fixed in this slice: N2, N3, N4, N5 (see backlog V2 and V3).
+
+## 2026-12-08, review 5 (independent): APPROVE WITH FINDINGS
+
+- Reviewer: subagent `a800844036b2541d4`, a different agent from review 4, new to the code, read-only (worked in /tmp/review5). Reviewed commit `25db328e6dec458468db3177971b3d7f906da63a`.
+- What it ran: typecheck and the 190-test suite at start and end (passed); 18 routine-creation probes (functions, procedures, aggregates, two schemas, clean and upgraded databases); 4 ownership scenarios; 3 copy scenarios; about 75 attack statements as the application login; 44 mutant runs each on a fresh database; the new test file 50 times (25 idle, 25 under CPU load): 50 passed.
+- N1 verified fixed (and it reproduced N1 on a 5-migration database). N6 verified fixed: the only body changes are the schema name and the search_path clause; owners, ACLs, triggers unchanged. All five N7 mutants now killed.
+- Migration 0006 over a database with 88 sales: row counts and a checksum of every sale row identical before and after. Re-running the migrator is a no-op.
+- Reviewer mutants over 0006: 32 eligible, 22 killed, 10 survived, 7 of which change real behaviour (F4).
+- Findings, all low: F1 default privileges are per database, so a second database has the protection only after 0006 runs in it (it does survive template copy and dump and restore); F2 the owner guard is checked once inside 0006, nothing checks later migrations run as the owning role; F3 the schema-name test is a regex tripwire that misses 15 of 21 unqualified forms it was given and has false positives on message text; F4 seven surviving mutants (insert as VOIDED, insert with invoice number, insert with sale date, deleting a line from an open sale twice, `security definer` added to either replaced function); F5 the default also withholds EXECUTE on functions a later extension creates; F6 a comment says four mutants where there are five.
+- Nothing critical, high or medium. No regression from 0006 in the repeated review 3 attacks.
+
+## 2026-12-08, run 7 close
+
+- Merged `fix/review-4-default-privileges` into `develop` after review 5. Pushed both.
+- Claimed, under review: nothing. Every boundary statement above is a reviewer's observation.
+- Parity rows changed: 9a evidence updated (settling independently verified by review 4's reference, 0 mismatches). No status changes; 0 rows verified against Lightspeed because this run had no Lightspeed access.
+- Next run should do first, in this order:
+  1. Review 5's findings are tests and one migrator check, with no reviewed fix outstanding. Do V2 as the slice: tests for the seven F4 survivors, a check in scripts/migrate.mjs that the connected role owns public.sale before every file (F2), a catalog test that only sale_refuse_change_when_final is a definer function, and fix the F6 comment. Then R3-5 with N3 and N4 (database rules for inactive product, payment type and staff, payment signs, totals on open and voided sales, dates). Get a new reviewer for it.
+  2. Check Lightspeed access first (ENVIRONMENT.md). If the store is still refused by the network, say so again in the ledger: parity rows cannot move to verified from an hourly run until the host is allowed or a token is provided in the environment.

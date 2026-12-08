@@ -4,10 +4,11 @@ Highest priority first. One item per run. Tick an item only when its branch has 
 
 ## Open review findings (do these before anything else)
 
-- [ ] V1. Independent review of migration 0005 and run 6, repeating review 3's attacks as the application login.
-- [ ] V2. R3-5: database rules for inactive product, payment type and staff, and payment signs; decide whether closing moves behind one definer function.
-- [ ] V3. R3-7: lock order on an open sale. R3-8: tax rate backfill check. R3-11: overflow as a fault.
-- [ ] V4. R3-9: tests for the ten surviving reviewer mutants.
+- [x] V1. Independent review of migration 0005 and run 6. Done: review 4 (APPROVE WITH FINDINGS); its N1, N6, N7 fixed in run 7 and checked by review 5.
+- [ ] V2. Review 5 findings: tests for the seven F4 survivors; migrator checks before every file that it runs as the role owning public.sale (F2); a test that only sale_refuse_change_when_final is a definer function; F6 comment. Then R3-5 with N3 and N4: database rules for inactive product, payment type and staff, payment signs, totals on open and voided sales, and dates; decide whether closing moves behind one definer function.
+- [ ] V3. R3-7: lock order on an open sale. R3-8: tax rate backfill check. R3-11: overflow as a fault. N5: advisory lock stalls. N2: re-assert the temporary-object revoke when the migrator runs.
+- [ ] V4. R3-9: the eight review 3 mutants not yet re-run. F3: a stronger check of schema names than the regex.
+- [ ] V5. Lightspeed access for hourly runs: run 7 had none (no token, host refused by the workspace network). Until it works, no parity row can be verified. Needs Mike to allow the host or set the token in the environment; do not ask, keep building and mark rows built.
 
 ## Foundations
 

@@ -1,5 +1,5 @@
 {
-  "measured_at": "2026-12-08T09:00:00Z",
+  "measured_at": "2026-12-08 run 7 (hourly), commit 25db328",
   "environment": {
     "node": "22.23.5",
     "npm": "10.9.9",
@@ -13,11 +13,11 @@
     "npx vitest run"
   ],
   "results": {
-    "npm_audit_vulnerabilities": 0,
+    "npm_audit_vulnerabilities": "unknown (not re-run in run 7; 0 when last measured)",
     "typecheck_errors": 0,
-    "migrations_applied": 5,
-    "test_files_passed": 5,
-    "tests_passed": 174,
+    "migrations_applied": 6,
+    "test_files_passed": 6,
+    "tests_passed": 190,
     "tests_failed": 0,
     "tests_todo": 0
   },
@@ -41,6 +41,11 @@
       "scope": "src/modules/sale/record.ts (run 5)",
       "eligible": 12,
       "killed": 12
+    },
+    {
+      "scope": "migration 0006, replaced functions and review 4 survivors (run 7)",
+      "eligible": 19,
+      "killed": 19
     }
   ],
   "unknown": [
@@ -67,7 +72,7 @@
         "low": 5
       }
     },
-    "re_review_of_fixes": "review of run 6 (migration 0005) pending",
+    "re_review_of_fixes": "run 6 reviewed by review 4; run 7 reviewed by review 5",
     "review_2": {
       "commit": "2c8a6ad6caa128e654c05839772fa37709b0310a",
       "verdict": "APPROVE WITH FINDINGS",
@@ -97,13 +102,45 @@
         "eligible": 25,
         "killed": 15
       }
+    },
+    "review_4": {
+      "commit": "ebffa24",
+      "reviewer": "a9d625d3c706c1194",
+      "verdict": "APPROVE WITH FINDINGS",
+      "financial_cases_compared": 167424,
+      "financial_mismatches": 0,
+      "findings": {
+        "critical": 0,
+        "high": 0,
+        "medium": 1,
+        "low": 6
+      },
+      "reviewer_mutants": {
+        "eligible": 47,
+        "killed": 42
+      }
+    },
+    "review_5": {
+      "commit": "25db328e6dec458468db3177971b3d7f906da63a",
+      "reviewer": "a800844036b2541d4",
+      "verdict": "APPROVE WITH FINDINGS",
+      "findings": {
+        "critical": 0,
+        "high": 0,
+        "medium": 0,
+        "low": 6
+      },
+      "reviewer_mutants": {
+        "eligible": 32,
+        "killed": 22
+      }
     }
   },
   "open_defects": {
-    "critical": 0,
-    "high": 0,
+    "unknown": 1,
     "medium": 2,
-    "low": 4,
-    "note": "critical and high fixes are unreviewed"
-  }
+    "low": 12,
+    "note": "counted from defects.json entries whose status starts with OPEN; no critical or high fix is unreviewed"
+  },
+  "lightspeed_access": "none in run 7 (no token, host refused by the workspace network)"
 }

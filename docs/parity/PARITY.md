@@ -14,7 +14,7 @@ Status: not started, built, verified, differs. Verified means the same inputs ga
 | 8 | Sale: open tab, lines, discounts, close | sales | built in part | Close with lines and unit discounts built and tested; open tabs not built |
 | 8a | Sale arithmetic: ex-VAT price, line tax, totals, amount due | sales, line_items | built | 20 live figures reproduced in tests/parity/sale_arithmetic.test.ts; independently verified 2026-12-08: 3,029 sales against a separate reference, 0 mismatches |
 | 9 | Payment types and split payment | payment_types, sale payments | built | tests/sale_record.db.test.ts; import from Lightspeed pending |
-| 9a | Settling: split tender, change as negative Cash, refunds | sale payments | built | Live multi-payment figures reproduced; independent review pending |
+| 9a | Settling: split tender, change as negative Cash, refunds | sale payments | built | Live multi-payment figures reproduced; settling independently checked 2026-12-08 (review 4): 6,000 random sales and returns against a separate reference, 0 mismatches. Not verified against Lightspeed by an independent agent |
 | 10 | Voids, returns and corrections (negative quantities) | sales statuses | built in part | Returns built with limits against the original sale; voids not built; Lightspeed's own return limit to be confirmed |
 | 11 | Receipts and reprints | registers receipt settings | not started | |
 | 12 | Register closure and cash up | register closures (back office) | not started | |
