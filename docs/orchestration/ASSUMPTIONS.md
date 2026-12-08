@@ -20,3 +20,6 @@ Choices made without asking Mike. Newest at the bottom. Each has a date, the cho
 | 2026-12-08 | A negative line is only allowed on a return that names its original sale | All 3 negative lines seen in Lightspeed had return_for set |
 | 2026-12-08 | A return refunds at the original line's price and discount, not today's price | Lightspeed return lines carried the original unit price with price_set true |
 | 2026-12-08 | A return cannot exceed the original quantity less earlier returns, and a return cannot itself be returned | Control rule; Lightspeed's own limit to be confirmed in S6a |
+| 2026-12-08 | Each return rounds to cents on its own; cumulative refunds are not forced to equal the original payment | Lightspeed records and pays each return sale rounded on its own |
+| 2026-12-08 | A sale can be voided only while it has no payments | Lightspeed voided sales carried no lines or payments |
+| 2026-12-08 | A line's unit price plus discount must equal the product's price; manual price overrides are not allowed yet | Lightspeed has a price_set flag; override rules arrive with their own slice |

@@ -168,7 +168,7 @@ describe("a closed sale never changes", () => {
     await expect(withTransaction((c) => c.query(sql, [saleId]))).rejects.toMatchObject({ code: "42501" });
   });
   test("nobody can add a line or a payment to it", async () => {
-    await expect(ownerPool().query("insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, quantity_milli, unit_price_e5, price_e5, tax_e5) values ($1, $2, 99, $3, $4, 1000, 1, 1, 0)", [s.venueId, saleId, s.r5, s.taxId])).rejects.toMatchObject({ code: "42501" });
+    await expect(ownerPool().query("insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, tax_rate_e5, quantity_milli, unit_price_e5, price_e5, tax_e5) values ($1, $2, 99, $3, $4, 15000, 1000, 435000, 435000, 65250)", [s.venueId, saleId, s.r5, s.taxId])).rejects.toMatchObject({ code: "42501" });
     await expect(ownerPool().query("insert into sale_payment (venue_id, sale_id, payment_type_id, amount_cents, paid_at) values ($1, $2, $3, 100, now())", [s.venueId, saleId, s.cash])).rejects.toMatchObject({ code: "42501" });
   });
   test("the stored sale is unchanged after all of that", async () => {
@@ -260,6 +260,46 @@ describe("returns are tied to the original sale", () => {
     expect(await refund(sold.saleId, [{ productId: s.r5, quantityMilli: -500n }], -193n)).toMatchObject({ ok: true, sale: { dueCents: -193n } });
   });
 
+  test("the tax rate of the original sale is what a return refunds, even if the rate changes later", async () => {
+    const v = await seedVenue();
+    const mk = (over: Partial<CloseSaleInput>): CloseSaleInput => ({ venueId: v.venueId, registerId: v.registerId, staffUserId: v.staffId, idempotencyKey: randomUUID(), lines: [], tenders: [], ...over });
+    const sold = await closeSale(mk({ lines: [{ productId: v.r40, quantityMilli: 1000n }], tenders: [{ paymentTypeId: v.cash, amountCents: 4000n }] }), now);
+    if (!sold.ok) throw new Error("setup failed");
+    await ownerPool().query("update tax set rate_e5 = 30000 where tax_id = $1", [v.taxId]);
+    const ret = await closeSale(mk({ returnFor: sold.sale.saleId, lines: [{ productId: v.r40, quantityMilli: -1000n }], tenders: [{ paymentTypeId: v.cash, amountCents: -4000n }] }), now);
+    expect(ret).toMatchObject({ ok: true, sale: { totalPriceE5: -3478000n, totalTaxE5: -521700n, dueCents: -4000n } });
+    const fresh = await closeSale(mk({ lines: [{ productId: v.r40, quantityMilli: 1000n }], tenders: [{ paymentTypeId: v.cash, amountCents: 4521n }] }), now);
+    expect(fresh).toMatchObject({ ok: true, sale: { totalTaxE5: 1043400n, dueCents: 4521n } });
+  });
+
+  test("a return against a sale that is still open is refused", async () => {
+    const open = (await ownerPool().query("insert into sale (venue_id, register_id, staff_user_id, idempotency_key, status, created_at) values ($1, $2, $3, $4, 'SAVED', now()) returning sale_id", [s.venueId, s.registerId, s.staffId, randomUUID()])).rows[0].sale_id;
+    await refused(() => refund(open, [{ productId: s.r40, quantityMilli: -1000n }], -4000n), "unknown_original_sale");
+  });
+
+  test("simultaneous duplicates of one return all succeed, and exactly one refunds", async () => {
+    const sold = await sell([{ productId: s.r40, quantityMilli: 1000n }], 4000n);
+    const input = base({ returnFor: sold.saleId, lines: [{ productId: s.r40, quantityMilli: -1000n }], tenders: [{ paymentTypeId: s.cash, amountCents: -4000n }] });
+    const before = await counts(s.venueId);
+    const results = await Promise.all([1, 2, 3, 4, 5, 6].map(() => closeSale(input, now)));
+    expect(results.map((r) => (r.ok ? "ok" : r.fault))).toEqual(Array(6).fill("ok"));
+    expect(results.filter((r) => r.ok && !r.sale.replayed).length).toBe(1);
+    expect(results.every((r) => r.ok && r.sale.dueCents === -4000n && r.sale.changeCents === 0n)).toBe(true);
+    const after = await counts(s.venueId);
+    expect(after.sales).toBe(before.sales + 1);
+    expect(after.payments).toBe(before.payments + 1);
+  });
+
+  test("a return key reused against a different original sale is refused", async () => {
+    const a = await sell([{ productId: s.r40, quantityMilli: 1000n }], 4000n);
+    const b = await sell([{ productId: s.r40, quantityMilli: 1000n }], 4000n);
+    const key = randomUUID();
+    const body = { idempotencyKey: key, lines: [{ productId: s.r40, quantityMilli: -1000n }], tenders: [{ paymentTypeId: s.cash, amountCents: -4000n }] };
+    expect(await closeSale(base({ ...body, returnFor: a.saleId }), now)).toMatchObject({ ok: true, sale: { dueCents: -4000n, replayed: false } });
+    await refused(() => closeSale(base({ ...body, returnFor: b.saleId }), now), "idempotency_key_reused");
+    expect(await closeSale(base({ ...body, returnFor: a.saleId.toUpperCase() }), now)).toMatchObject({ ok: true, sale: { replayed: true } });
+  });
+
   test("two returns of the same sale at once cannot both succeed", async () => {
     const sold = await sell([{ productId: s.r40, quantityMilli: 1000n }], 4000n);
     const results = await Promise.all([1, 2, 3, 4].map(() => refund(sold.saleId, [{ productId: s.r40, quantityMilli: -1000n }], -4000n)));
@@ -291,6 +331,34 @@ describe("idempotency and concurrency", () => {
       expect(await closeSale(base({ idempotencyKey: key, lines, tenders: [{ paymentTypeId: s.cash, amountCents: 4000n }] }), now)).toEqual({ ok: false, fault: "idempotency_key_reused" });
     }
     expect(await counts(s.venueId)).toEqual(before);
+  });
+
+  test("every field that changes the outcome is part of the request: register, staff, note, tender amount, return", async () => {
+    const reg2 = (await ownerPool().query("insert into register (venue_id, name) values ($1, $2) returning register_id", [s.venueId, `Second ${randomUUID()}`])).rows[0].register_id;
+    const staff2 = (await ownerPool().query("insert into staff_user (venue_id, display_name, role) values ($1, $2, 'cashier') returning staff_user_id", [s.venueId, `Second ${randomUUID()}`])).rows[0].staff_user_id;
+    const key = randomUUID();
+    const first = base({ idempotencyKey: key, note: "table 4", lines: [{ productId: s.r40, quantityMilli: 1000n }], tenders: [{ paymentTypeId: s.cash, amountCents: 5000n }] });
+    const posted = await closeSale(first, now);
+    expect(posted).toMatchObject({ ok: true, sale: { changeCents: 1000n } });
+    if (!posted.ok) return;
+    const before = await counts(s.venueId);
+    for (const change of [{ registerId: reg2 }, { staffUserId: staff2 }, { note: "table 5" }, { note: undefined }, { tenders: [{ paymentTypeId: s.cash, amountCents: 6000n }] }, { returnFor: posted.sale.saleId, lines: [{ productId: s.r40, quantityMilli: -1000n }], tenders: [{ paymentTypeId: s.cash, amountCents: -4000n }] }] as Partial<CloseSaleInput>[]) {
+      expect(await closeSale({ ...first, ...change }, now)).toEqual({ ok: false, fault: "idempotency_key_reused" });
+    }
+    expect(await closeSale({ ...first, registerId: first.registerId.toUpperCase(), lines: [{ productId: s.r40.toUpperCase(), quantityMilli: 1000n }] }, now)).toEqual({ ok: true, sale: { ...posted.sale, replayed: true } });
+    expect(await counts(s.venueId)).toEqual(before);
+  });
+
+  test("with two cash types, change always goes to the first by name", async () => {
+    const v = await seedVenue();
+    const bar = (await ownerPool().query("insert into payment_type (venue_id, name, kind) values ($1, 'Bar Cash', 'cash') returning payment_type_id", [v.venueId])).rows[0].payment_type_id;
+    await ownerPool().query("insert into payment_type (venue_id, name, kind) values ($1, 'Zed Cash', 'cash')", [v.venueId]);
+    for (let i = 0; i < 3; i += 1) {
+      const r = await closeSale({ venueId: v.venueId, registerId: v.registerId, staffUserId: v.staffId, idempotencyKey: randomUUID(), lines: [{ productId: v.r40, quantityMilli: 1000n }], tenders: [{ paymentTypeId: v.card, amountCents: 5000n }] }, now);
+      if (!r.ok) throw new Error("setup failed");
+      const change = (await ownerPool().query("select payment_type_id from sale_payment where sale_id = $1 and amount_cents < 0", [r.sale.saleId])).rows;
+      expect(change).toEqual([{ payment_type_id: bar }]);
+    }
   });
 
   test("thirty sales at once get thirty consecutive invoice numbers", async () => {
@@ -355,7 +423,7 @@ describe("the database holds the line by itself", () => {
   const openSale = async (): Promise<string> =>
     (await owner().query("insert into sale (venue_id, register_id, staff_user_id, idempotency_key, status, created_at) values ($1, $2, $3, $4, 'SAVED', now()) returning sale_id", [s.venueId, s.registerId, s.staffId, randomUUID()])).rows[0].sale_id;
   const addLine = (saleId: string) =>
-    owner().query("insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, quantity_milli, unit_price_e5, price_e5, tax_e5) values ($1, $2, 1, $3, $4, 1000, 435000, 435000, 65250) returning sale_line_id", [s.venueId, saleId, s.r5, s.taxId]);
+    owner().query("insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, tax_rate_e5, quantity_milli, unit_price_e5, price_e5, tax_e5) values ($1, $2, 1, $3, $4, 15000, 1000, 435000, 435000, 65250) returning sale_line_id", [s.venueId, saleId, s.r5, s.taxId]);
   let closedId: string;
   beforeAll(async () => {
     const r = await closeSale(base({ lines: [{ productId: s.r40, quantityMilli: 1000n }], tenders: [{ paymentTypeId: s.cash, amountCents: 4000n }] }), now);
@@ -383,6 +451,17 @@ describe("the database holds the line by itself", () => {
     ["insert a sale already closed", "insert into sale (venue_id, register_id, staff_user_id, idempotency_key, request_hash, status, invoice_number, sale_date, created_at, due_cents) values ($1, $2, $3, gen_random_uuid(), '', 'CLOSED', 999999, now(), now(), 1)", () => [s.venueId, s.registerId, s.staffId]],
     ["wind the invoice sequence back", "update register set invoice_sequence = 0 where register_id = $1", () => [s.registerId]],
     ["jump the invoice sequence", "update register set invoice_sequence = invoice_sequence + 2 where register_id = $1", () => [s.registerId]],
+    ["advance the invoice sequence without a sale", "update register set invoice_sequence = invoice_sequence + 1 where register_id = $1", () => [s.registerId]],
+    ["create a register", "insert into register (venue_id, name, invoice_sequence) values ($1, 'x', 5000)", () => [s.venueId]],
+    ["change a product price", "update product set price_excl_e5 = 1 where product_id = $1", () => [s.r40]],
+    ["deactivate a product", "update product set active = false where product_id = $1", () => [s.r40]],
+    ["create a product", "insert into product (venue_id, sku, name, tax_id, price_excl_e5) values ($1, 'Z', 'Z', $2, 1)", () => [s.venueId, s.taxId]],
+    ["create a tax", "insert into tax (venue_id, name, rate_e5) values ($1, 'x', 0)", () => [s.venueId]],
+    ["change a tax rate", "update tax set rate_e5 = 0 where tax_id = $1", () => [s.taxId]],
+    ["create a payment type", "insert into payment_type (venue_id, name, kind) values ($1, 'x', 'cash')", () => [s.venueId]],
+    ["rename a payment type", "update payment_type set name = 'x' where payment_type_id = $1", () => [s.cash]],
+    ["choose an invoice number", "update sale set invoice_number = 7 where sale_id = $1", () => [closedId]],
+    ["edit a sale note", "update sale set note = 'x' where sale_id = $1", () => [closedId]],
   ] as [string, string, () => unknown[]][])("the app login cannot %s", async (_n, sql, params) => {
     await expect(withTransaction((c) => c.query(sql, params()))).rejects.toMatchObject({ code: "42501" });
   });
@@ -406,31 +485,125 @@ describe("the database holds the line by itself", () => {
     await expect(owner().query(`truncate ${table} cascade`)).rejects.toMatchObject({ code: "42501" });
   });
 
-  test("a sale cannot be closed with totals, payments or an invoice number that disagree with what is stored", async () => {
-    const seq = async () => String((await owner().query("select invoice_sequence from register where register_id = $1", [s.registerId])).rows[0].invoice_sequence);
-    const close = (id: string, price: number, tax: number, due: number, inv: string) =>
-      owner().query("update sale set status = 'CLOSED', invoice_number = $5, sale_date = now(), total_price_e5 = $2, total_tax_e5 = $3, due_cents = $4 where sale_id = $1", [id, price, tax, due, inv]);
+  test("a sale cannot be closed with totals or payments that disagree, and the caller never picks the invoice number", async () => {
+    const seq = async () => BigInt((await owner().query("select invoice_sequence from register where register_id = $1", [s.registerId])).rows[0].invoice_sequence);
+    const close = (id: string, price: number, tax: number, due: number) =>
+      owner().query("update sale set status = 'CLOSED', invoice_number = 123456789, sale_date = now(), total_price_e5 = $2, total_tax_e5 = $3, due_cents = $4 where sale_id = $1 returning invoice_number", [id, price, tax, due]);
     const empty = await openSale();
-    await expect(close(empty, 0, 0, 0, await seq())).rejects.toThrow(/no lines/);
+    await expect(close(empty, 0, 0, 0)).rejects.toThrow(/no lines/);
     const id = await openSale();
     await addLine(id); // 4.35 + 0.6525, due R5.00
-    await expect(close(id, 435000, 65250, 500, await seq())).rejects.toThrow(/payments do not equal/);
+    await expect(close(id, 435000, 65250, 500)).rejects.toThrow(/payments do not equal/);
     await owner().query("insert into sale_payment (venue_id, sale_id, payment_type_id, amount_cents, paid_at) values ($1, $2, $3, 500, now())", [s.venueId, id, s.cash]);
-    await expect(close(id, 435001, 65250, 500, await seq())).rejects.toThrow(/totals do not agree/);
-    await expect(close(id, 435000, 0, 500, await seq())).rejects.toThrow(/totals do not agree/);
-    await expect(close(id, 435000, 65250, 501, await seq())).rejects.toThrow(/totals do not agree/);
-    await expect(close(id, 435000, 65250, 500, "123456789")).rejects.toThrow(/invoice number/);
+    await expect(close(id, 435001, 65250, 500)).rejects.toThrow(/totals do not agree/);
+    await expect(close(id, 435000, 0, 500)).rejects.toThrow(/totals do not agree/);
+    await expect(close(id, 435000, 65250, 501)).rejects.toThrow(/totals do not agree/);
+    await expect(owner().query("update sale set status = 'CLOSED', total_price_e5 = 435000, total_tax_e5 = 65250, due_cents = 500 where sale_id = $1", [id])).rejects.toThrow(/sale date/);
     expect((await owner().query("select status from sale where sale_id = $1", [id])).rows[0].status).toBe("SAVED");
+    const before = await seq();
+    const done = await close(id, 435000, 65250, 500);
+    expect(BigInt(done.rows[0].invoice_number)).toBe(before + 1n);
+    expect(await seq()).toBe(before + 1n);
+  });
+
+  test("an open sale cannot carry an invoice number, and its identity cannot change", async () => {
+    const id = await openSale();
+    const other = (await owner().query("insert into staff_user (venue_id, display_name, role) values ($1, $2, 'cashier') returning staff_user_id", [s.venueId, `Second ${randomUUID()}`])).rows[0].staff_user_id;
+    const reg = (await owner().query("insert into register (venue_id, name) values ($1, $2) returning register_id", [s.venueId, `Reg ${randomUUID()}`])).rows[0].register_id;
+    await expect(owner().query("update sale set invoice_number = 5 where sale_id = $1", [id])).rejects.toMatchObject({ code: "23514" });
+    for (const [sql, param] of [
+      ["update sale set staff_user_id = $2 where sale_id = $1", other],
+      ["update sale set register_id = $2 where sale_id = $1", reg],
+      ["update sale set idempotency_key = $2 where sale_id = $1", randomUUID()],
+      ["update sale set request_hash = $2 where sale_id = $1", "x"],
+      ["update sale set created_at = $2 where sale_id = $1", new Date(0)],
+    ] as [string, unknown][]) {
+      await expect(owner().query(sql, [id, param])).rejects.toMatchObject({ code: "42501" });
+    }
+  });
+
+  test("a sale with payments cannot be voided; an empty one can, and then it is final", async () => {
+    const paid = await openSale();
+    await addLine(paid);
+    await owner().query("insert into sale_payment (venue_id, sale_id, payment_type_id, amount_cents, paid_at) values ($1, $2, $3, 500, now())", [s.venueId, paid, s.cash]);
+    await expect(owner().query("update sale set status = 'VOIDED' where sale_id = $1", [paid])).rejects.toMatchObject({ code: "23514" });
+    const unpaid = await openSale();
+    await addLine(unpaid);
+    await owner().query("update sale set status = 'VOIDED' where sale_id = $1", [unpaid]);
+    await expect(owner().query("update sale set status = 'SAVED' where sale_id = $1", [unpaid])).rejects.toMatchObject({ code: "42501" });
+    await expect(owner().query("delete from sale_line where sale_id = $1", [unpaid])).rejects.toMatchObject({ code: "42501" });
+  });
+
+  test("the database refuses lines that break the sale rules, whoever inserts them", async () => {
+    const line = (saleId: string, v: { product?: string; tax?: string; rate?: number; qty?: number; unit?: number; disc?: number; price?: number; taxAmt?: number; of?: string | null }) =>
+      owner().query("insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, tax_rate_e5, quantity_milli, unit_price_e5, unit_discount_e5, price_e5, tax_e5, return_of_line) values ($1, $2, (select coalesce(max(sequence), 0) + 1 from sale_line where sale_id = $2), $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        [s.venueId, saleId, v.product ?? s.r5, v.tax ?? s.taxId, v.rate ?? 15000, v.qty ?? 1000, v.unit ?? 435000, v.disc ?? 0, v.price ?? 435000, v.taxAmt ?? 65250, v.of ?? null]);
+    const rule = { code: "23514" };
+    const open = await openSale();
+    await expect(line(open, { price: 435001 })).rejects.toMatchObject(rule);
+    await expect(line(open, { taxAmt: 65249 })).rejects.toMatchObject(rule);
+    await expect(line(open, { unit: 1, price: 1, taxAmt: 0 })).rejects.toMatchObject(rule);
+    await expect(line(open, { unit: 335000, disc: 99999, price: 335000, taxAmt: 50250 })).rejects.toMatchObject(rule);
+    await expect(line(open, { rate: 0, taxAmt: 0 })).rejects.toMatchObject(rule);
+    await expect(line(open, { tax: s.noTaxId, rate: 0, taxAmt: 0 })).rejects.toMatchObject(rule);
+    await expect(line(open, { qty: -1000, price: -435000, taxAmt: -65250 })).rejects.toMatchObject(rule);
+    await expect(line(open, { qty: 2000 })).rejects.toMatchObject(rule);
+    await line(open, { unit: 335000, disc: 100000, price: 335000, taxAmt: 50250 }); // a correct discounted line is accepted
+    await line(open, { qty: 2500, price: 1087500, taxAmt: 163125 }); // 2.5 x 4.35
+
+    const sold = await closeSale(base({ lines: [{ productId: s.r5, quantityMilli: 2000n }], tenders: [{ paymentTypeId: s.cash, amountCents: 1001n }] }), now);
+    const otherSale = await closeSale(base({ lines: [{ productId: s.r5, quantityMilli: 2000n }], tenders: [{ paymentTypeId: s.cash, amountCents: 1001n }] }), now);
+    if (!sold.ok || !otherSale.ok) throw new Error("setup failed");
+    const lineOf = async (id: string): Promise<string> => (await owner().query("select sale_line_id from sale_line where sale_id = $1", [id])).rows[0].sale_line_id;
+    const ret = (await owner().query("insert into sale (venue_id, register_id, staff_user_id, idempotency_key, status, return_for, created_at) values ($1, $2, $3, $4, 'SAVED', $5, now()) returning sale_id", [s.venueId, s.registerId, s.staffId, randomUUID(), sold.sale.saleId])).rows[0].sale_id;
+    const origLine = await lineOf(sold.sale.saleId);
+    await expect(line(ret, { qty: 1000, of: origLine })).rejects.toMatchObject(rule);
+    await expect(line(ret, { qty: -1000, price: -435000, taxAmt: -65250 })).rejects.toMatchObject(rule);
+    await expect(line(ret, { qty: -1000, price: -435000, taxAmt: -65250, of: await lineOf(otherSale.sale.saleId) })).rejects.toMatchObject(rule);
+    await expect(line(ret, { qty: -1000, unit: 335000, disc: 100000, price: -335000, taxAmt: -50250, of: origLine })).rejects.toMatchObject(rule);
+    await expect(line(ret, { qty: -1000, price: -900000000000, taxAmt: -65250, of: origLine })).rejects.toMatchObject(rule);
+    await expect(line(ret, { qty: -2001, price: -870435, taxAmt: -130565, of: origLine })).rejects.toMatchObject(rule);
+    await line(ret, { qty: -1500, price: -652500, taxAmt: -97875, of: origLine });
+    await expect(line(ret, { qty: -501, price: -217935, taxAmt: -32690, of: origLine })).rejects.toMatchObject(rule);
+    await line(ret, { qty: -500, price: -217500, taxAmt: -32625, of: origLine });
+
+    await expect(owner().query("insert into sale (venue_id, register_id, staff_user_id, idempotency_key, status, return_for, created_at) values ($1, $2, $3, $4, 'SAVED', $5, now())", [s.venueId, s.registerId, s.staffId, randomUUID(), open])).rejects.toMatchObject(rule);
+    await expect(owner().query("insert into sale (venue_id, register_id, staff_user_id, idempotency_key, status, return_for, created_at) values ($1, $2, $3, $4, 'SAVED', $5, now())", [s.venueId, s.registerId, s.staffId, randomUUID(), ret])).rejects.toMatchObject(rule);
+  });
+
+  test("the database rounds exactly as the code does", async () => {
+    const { divRound } = await import("../src/modules/sale/calc");
+    const cases: [bigint, bigint][] = [];
+    for (const d of [1000n, 100000n, 3n]) for (const n of [0n, 1n, -1n, 499n, 500n, 501n, -499n, -500n, -501n, 1500n, -1500n, 150017500n, -79994000n, 49999n, 50000n, 50001n, -50000n, 999999999999999999n, -999999999999999999n]) cases.push([n, d]);
+    for (const [n, d] of cases) {
+      const row = (await owner().query("select div_round($1::numeric, $2::bigint) as v", [String(n), String(d)])).rows[0];
+      expect([n, d, BigInt(row.v)]).toEqual([n, d, divRound(n, d)]);
+    }
+  });
+
+  test("every reference between venue tables carries venue_id", async () => {
+    const res = await owner().query(
+      `with fks as (
+         select c.conrelid::regclass::text as child, c.confrelid::regclass::text as parent,
+                (select array_agg(a.attname::text order by a.attname) from unnest(c.conkey) k join pg_attribute a on a.attrelid = c.conrelid and a.attnum = k) as cols
+           from pg_constraint c join pg_namespace n on n.oid = c.connamespace
+          where c.contype = 'f' and n.nspname = 'public')
+       select s.child, s.parent, s.cols[1] as col from fks s
+        where array_length(s.cols, 1) = 1 and s.parent <> 'venue'
+          and not exists (select from fks m where m.child = s.child and m.parent = s.parent and m.cols @> array['venue_id', s.cols[1]] and array_length(m.cols, 1) = 2)`);
+    expect(res.rows).toEqual([]);
+    const composite = await owner().query("select count(*)::int as n from pg_constraint c join pg_namespace n on n.oid = c.connamespace where c.contype = 'f' and n.nspname = 'public' and array_length(c.conkey, 1) = 2");
+    expect(composite.rows[0].n).toBe(12);
   });
 
   test("rows cannot point across venues", async () => {
     const other = await seedVenue();
-    const fk = { code: "23503" };
+    const fk = { code: expect.stringMatching(/^(23503|23514)$/) };
     await expect(owner().query("insert into sale (venue_id, register_id, staff_user_id, idempotency_key, status, created_at) values ($1, $2, $3, gen_random_uuid(), 'SAVED', now())", [s.venueId, other.registerId, s.staffId])).rejects.toMatchObject(fk);
     await expect(owner().query("insert into sale (venue_id, register_id, staff_user_id, idempotency_key, status, created_at) values ($1, $2, $3, gen_random_uuid(), 'SAVED', now())", [s.venueId, s.registerId, other.staffId])).rejects.toMatchObject(fk);
     const open = await openSale();
-    await expect(owner().query("insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, quantity_milli, unit_price_e5, price_e5, tax_e5) values ($1, $2, 1, $3, $4, 1000, 1, 1, 0)", [s.venueId, open, other.r5, s.taxId])).rejects.toMatchObject(fk);
-    await expect(owner().query("insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, quantity_milli, unit_price_e5, price_e5, tax_e5) values ($1, $2, 1, $3, $4, 1000, 1, 1, 0)", [other.venueId, open, other.r5, other.taxId])).rejects.toMatchObject(fk);
+    await expect(owner().query("insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, tax_rate_e5, quantity_milli, unit_price_e5, price_e5, tax_e5) values ($1, $2, 1, $3, $4, 15000, 1000, 435000, 435000, 65250)", [s.venueId, open, other.r5, s.taxId])).rejects.toMatchObject(fk);
+    await expect(owner().query("insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, tax_rate_e5, quantity_milli, unit_price_e5, price_e5, tax_e5) values ($1, $2, 1, $3, $4, 15000, 1000, 435000, 435000, 65250)", [other.venueId, open, other.r5, other.taxId])).rejects.toMatchObject(fk);
     await expect(owner().query("insert into sale_payment (venue_id, sale_id, payment_type_id, amount_cents, paid_at) values ($1, $2, $3, 100, now())", [s.venueId, open, other.cash])).rejects.toMatchObject(fk);
     await expect(owner().query("insert into product (venue_id, sku, name, tax_id, price_excl_e5) values ($1, 'X', 'X', $2, 1)", [s.venueId, other.taxId])).rejects.toMatchObject(fk);
     await expect(owner().query("insert into audit_event (venue_id, actor_id, action, occurred_at) values ($1, $2, 'x', now())", [s.venueId, other.staffId])).rejects.toMatchObject(fk);

@@ -47,4 +47,22 @@ One entry per run. Real identities and measured results only.
 - Results: 3 migrations apply to an empty database; typecheck clean; 147 tests passed, 0 failed (5 files).
 - Mutation pass on the new logic in record.ts: 20 mutants, 19 killed first time; the survivor (request hash ignoring the lines) killed by a new assertion. Final 20 of 20.
 - Note: migration 0003 would not apply to the old scratch database because review probes had left a cross-venue audit row in it, which is the fault the new foreign key exists to stop. The scratch database was recreated. No real data exists yet.
-- Independent re-review of this commit: PENDING at the time of writing.
+- Independent re-review of this commit: review 2 below.
+
+## 2026-12-08, review 2 (independent)
+
+- Reviewer: a second, separate reviewer agent, read-only, which had not seen the code before. Reviewed commit `2c8a6ad6caa128e654c05839772fa37709b0310a`.
+- What it ran: typecheck, migrate and the 147-test suite (all passed); 14 return scenarios; idempotency probes with up to 20 concurrent duplicates; about 55 privilege statements as the application login; 32,121 values through the database rounding formula; migrator run 9 ways; 25 mutants of record.ts (15 killed, 10 survived).
+- Financial verification: 3,000 sales, 13,548 lines, 6,813 ex-VAT conversions and 3,000 settlements against its own reference, plus 160 sales and 303 returns through the database. 0 mismatches.
+- Verdict: APPROVE WITH FINDINGS. No critical or high. 4 medium, 7 low.
+- Review 1 defects: 7 verified fixed, 4 partly fixed (returns, concurrent duplicate returns, grants, tests), 1 fixed by reading only.
+
+## 2026-12-08, run 5 (same interactive session): fixes from review 2
+
+- Worker: same builder session.
+- Fixed: the tax rate is stored on each line and a return uses it (finding 1); a duplicate return that committed while waiting for the lock is replayed (3); the line and payment trigger locks the parent sale, and lines and payments are insert-only (4); the database checks every line against the product or the original line, including arithmetic and return limits, so a direct insert cannot post what closeSale would refuse (5); grants cut to what closing a sale needs (6); the close trigger takes the next invoice number itself, so the application cannot advance the sequence without a sale (7); a sale with payments cannot be voided (8); rounding in the database is integer and overflow-safe (9); ten surviving mutants now have tests (10); the provisioning script refuses reserved and owner names, runs in one transaction, keeps the password out of the server log and masks every occurrence (11); a stored sale that is not closed is not replayed (12).
+- Accepted, not changed: each return rounds to cents on its own, so cumulative refunds can differ from the original by up to half a cent per return (finding 2). Lightspeed rounds each sale the same way (a return of two R40 items is recorded as 79.994 and paid as 79.99). Recorded in ASSUMPTIONS.md; to be confirmed in S6a.
+- Not fixed: the provisioning script still sends the password as text in the statement (logging is suppressed for the transaction instead); `app_role` is a cluster-wide role name; no automated test for the migrator or the provisioning script.
+- Results: 4 migrations (0004 applied over the existing scratch data and to an empty database); typecheck clean; 169 tests passed, 0 failed (5 files).
+- Mutation pass on the reviewer's survivors and the new logic: 12 mutants, 11 killed first time; the survivor (request hash ignoring the original sale of a return) killed by a new test. Final 12 of 12.
+- Independent review of this commit: PENDING at the time of writing.

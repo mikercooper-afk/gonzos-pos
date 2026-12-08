@@ -4,7 +4,7 @@
     "severity": "high",
     "summary": "Returns not tied to the original sale (over-return, repeat return, wrong product, return of a return, negative lines without an original)",
     "found": "2026-12-08 review 1",
-    "status": "fixed, re-review pending",
+    "status": "fixed, partly fixed per review 2, completed in run 5",
     "evidence": "tests/sale_record.db.test.ts: returns are tied to the original sale"
   },
   {
@@ -12,7 +12,7 @@
     "severity": "medium",
     "summary": "Concurrent duplicate requests threw instead of replaying",
     "found": "2026-12-08 review 1",
-    "status": "fixed, re-review pending",
+    "status": "fixed, partly fixed per review 2, completed in run 5",
     "evidence": "test: simultaneous duplicates all succeed, and exactly one posts"
   },
   {
@@ -20,7 +20,7 @@
     "severity": "medium",
     "summary": "A reused idempotency key with a different request was reported as success",
     "found": "2026-12-08 review 1",
-    "status": "fixed, re-review pending",
+    "status": "fixed, verified by review 2",
     "evidence": "test: a key reused for a different basket is refused"
   },
   {
@@ -28,7 +28,7 @@
     "severity": "medium",
     "summary": "Staff user not checked for venue or active",
     "found": "2026-12-08 review 1",
-    "status": "fixed, re-review pending",
+    "status": "fixed, verified by review 2",
     "evidence": "test: staff from another venue, inactive staff and unknown staff are refused"
   },
   {
@@ -36,7 +36,7 @@
     "severity": "medium",
     "summary": "Owner could move a line or payment into a closed sale, or truncate sale tables",
     "found": "2026-12-08 review 1",
-    "status": "fixed, re-review pending",
+    "status": "fixed, verified by review 2",
     "evidence": "migration 0003; tests: cannot be moved into a closed sale; cannot be truncated"
   },
   {
@@ -44,7 +44,7 @@
     "severity": "medium",
     "summary": "venue_id not tied together by the schema",
     "found": "2026-12-08 review 1",
-    "status": "fixed, re-review pending",
+    "status": "fixed, verified by review 2",
     "evidence": "migration 0003 composite foreign keys; test: rows cannot point across venues"
   },
   {
@@ -52,7 +52,7 @@
     "severity": "medium",
     "summary": "SET LOCAL ROLE was not a privilege boundary; app connected as the owner",
     "found": "2026-12-08 review 1",
-    "status": "fixed, re-review pending",
+    "status": "fixed, verified by review 2",
     "evidence": "scripts/provision-app-login.mjs; test: the application login is not a superuser"
   },
   {
@@ -68,7 +68,7 @@
     "severity": "low",
     "summary": "Some bad inputs threw raw database errors",
     "found": "2026-12-08 review 1",
-    "status": "fixed, re-review pending",
+    "status": "fixed, verified by review 2",
     "evidence": "tests: invalid_id and out_of_range"
   },
   {
@@ -92,7 +92,7 @@
     "severity": "low",
     "summary": "Weak assertions and missing negative and concurrency tests",
     "found": "2026-12-08 review 1",
-    "status": "fixed, re-review pending",
+    "status": "fixed, partly fixed per review 2, completed in run 5",
     "evidence": "147 tests"
   },
   {
@@ -102,5 +102,101 @@
     "found": "2026-12-08",
     "status": "open, needs longer Lightspeed history",
     "evidence": "docs/reference/2026-12-08-sale-arithmetic.md"
+  },
+  {
+    "id": "R2-1",
+    "severity": "medium",
+    "summary": "A return recomputed tax from the current rate",
+    "found": "2026-12-08 review 2",
+    "status": "fixed, review pending",
+    "evidence": "migration 0004 tax_rate_e5; test: the tax rate of the original sale is what a return refunds"
+  },
+  {
+    "id": "R2-2",
+    "severity": "low",
+    "summary": "Cumulative refunds not capped at what was paid (half a cent per return)",
+    "found": "2026-12-08 review 2",
+    "status": "accepted: matches Lightspeed per-sale rounding; confirm in S6a",
+    "evidence": "docs/reference/2026-12-08-sale-arithmetic.md rule 4"
+  },
+  {
+    "id": "R2-3",
+    "severity": "medium",
+    "summary": "Concurrent duplicate of a return was told exceeds_original",
+    "found": "2026-12-08 review 2",
+    "status": "fixed, review pending",
+    "evidence": "test: simultaneous duplicates of one return all succeed"
+  },
+  {
+    "id": "R2-4",
+    "severity": "medium",
+    "summary": "A line insert could race a close and land in a closed sale",
+    "found": "2026-12-08 review 2",
+    "status": "fixed, review pending",
+    "evidence": "migration 0004: parent locked for share in the child trigger"
+  },
+  {
+    "id": "R2-5",
+    "severity": "medium",
+    "summary": "The database close check compared sums only; direct inserts could post invented lines",
+    "found": "2026-12-08 review 2",
+    "status": "fixed, review pending",
+    "evidence": "migration 0004 sale_line_rules; test: the database refuses lines that break the sale rules"
+  },
+  {
+    "id": "R2-6",
+    "severity": "low",
+    "summary": "Grants wider than closeSale needs",
+    "found": "2026-12-08 review 2",
+    "status": "fixed, review pending",
+    "evidence": "migration 0004 revokes; test list: the app login cannot ..."
+  },
+  {
+    "id": "R2-7",
+    "severity": "low",
+    "summary": "Invoice numbers could have gaps",
+    "found": "2026-12-08 review 2",
+    "status": "fixed, review pending",
+    "evidence": "close trigger assigns the number; app login has no register update"
+  },
+  {
+    "id": "R2-8",
+    "severity": "low",
+    "summary": "A sale with payments could be voided",
+    "found": "2026-12-08 review 2",
+    "status": "fixed, review pending",
+    "evidence": "test: a sale with payments cannot be voided"
+  },
+  {
+    "id": "R2-9",
+    "severity": "low",
+    "summary": "Database rounding used floating point",
+    "found": "2026-12-08 review 2",
+    "status": "fixed, review pending",
+    "evidence": "div_round; test: the database rounds exactly as the code does"
+  },
+  {
+    "id": "R2-10",
+    "severity": "low",
+    "summary": "Ten surviving mutants and untested keys",
+    "found": "2026-12-08 review 2",
+    "status": "fixed for the listed mutants; migrator and provisioning script still untested",
+    "evidence": "169 tests"
+  },
+  {
+    "id": "R2-11",
+    "severity": "low",
+    "summary": "Provisioning script: reserved names, log exposure, partial masking",
+    "found": "2026-12-08 review 2",
+    "status": "fixed in part: password still travels as statement text with logging suppressed",
+    "evidence": "scripts/provision-app-login.mjs"
+  },
+  {
+    "id": "R2-12",
+    "severity": "low",
+    "summary": "Replay did not check the stored sale's status",
+    "found": "2026-12-08 review 2",
+    "status": "fixed",
+    "evidence": "record.ts replay"
   }
 ]

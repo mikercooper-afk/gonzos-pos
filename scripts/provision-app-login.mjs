@@ -15,6 +15,10 @@ if (!/^[a-z_][a-z0-9_]{0,62}$/.test(user)) {
   console.error("provision: APP_DB_USER must be a plain lower-case identifier");
   process.exit(2);
 }
+if (user === "postgres" || user === "app_role" || user.startsWith("pg_")) {
+  console.error("provision: APP_DB_USER is a reserved name");
+  process.exit(2);
+}
 
 const client = new pg.Client({ connectionString: url });
 try {
@@ -24,6 +28,14 @@ try {
   process.exit(1);
 }
 try {
+  const me = (await client.query("select current_user as name")).rows[0].name;
+  if (user === me) throw new Error("APP_DB_USER is the owner login; the application must use a different one");
+  const owns = (await client.query("select count(*)::int as n from pg_class c join pg_roles r on r.oid = c.relowner where r.rolname = $1", [user])).rows[0].n;
+  if (owns > 0) throw new Error("that role owns database objects and cannot be the application login");
+  await client.query("BEGIN");
+  // Keep the password out of the server log if a statement fails.
+  await client.query("set local log_min_error_statement = panic");
+  await client.query("set local log_statement = none");
   const exists = (await client.query("select 1 from pg_roles where rolname = $1", [user])).rowCount > 0;
   const template = exists
     ? "alter role %I login nosuperuser nocreatedb nocreaterole noreplication nobypassrls password %L"
@@ -31,9 +43,11 @@ try {
   const ddl = (await client.query("select format($1, $2::text, $3::text) as ddl", [template, user, password])).rows[0].ddl;
   await client.query(ddl);
   if (exists) await client.query((await client.query("select format('grant app_role to %I', $1::text) as ddl", [user])).rows[0].ddl);
+  await client.query("COMMIT");
   console.log(`provision: login ${exists ? "updated" : "created"}`);
 } catch (e) {
-  console.error(`provision: ${String(e.message).replace(password, "***")}`);
+  await client.query("ROLLBACK").catch(() => {});
+  console.error(`provision: ${String(e.message).replaceAll(password, "***")}`);
   process.exitCode = 1;
 } finally {
   await client.end();

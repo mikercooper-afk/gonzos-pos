@@ -58,12 +58,12 @@ function requestHash(input: CloseSaleInput): string {
 
 async function replay(client: pg.PoolClient, input: CloseSaleInput, hash: string): Promise<CloseSaleResult | null> {
   const prior = await client.query(
-    "select sale_id, request_hash, invoice_number, total_price_e5, total_tax_e5, due_cents from sale where venue_id = $1 and idempotency_key = $2",
+    "select sale_id, request_hash, status, invoice_number, total_price_e5, total_tax_e5, due_cents from sale where venue_id = $1 and idempotency_key = $2",
     [input.venueId, input.idempotencyKey],
   );
   const r = prior.rows[0];
   if (!r) return null;
-  if (r.request_hash !== hash) return { ok: false, fault: "idempotency_key_reused" };
+  if (r.request_hash !== hash || r.status !== "CLOSED") return { ok: false, fault: "idempotency_key_reused" };
   const due = BigInt(r.due_cents);
   const change = await client.query(
     "select coalesce(-sum(amount_cents) filter (where amount_cents < 0), 0) as change from sale_payment where sale_id = $1",
@@ -111,10 +111,13 @@ export async function closeSale(input: CloseSaleInput, now: Date): Promise<Close
         [input.returnFor, input.venueId],
       );
       if (original.rowCount === 0) return { ok: false, fault: "unknown_original_sale" };
+      // A duplicate of this request may have committed while we waited for the lock.
+      const committedMeanwhile = await replay(client, input, hash);
+      if (committedMeanwhile) return committedMeanwhile;
       const sold = await client.query(
-        `select l.sale_line_id, l.product_id, l.tax_id, l.quantity_milli, l.unit_price_e5, l.unit_discount_e5, t.rate_e5,
+        `select l.sale_line_id, l.product_id, l.tax_id, l.quantity_milli, l.unit_price_e5, l.unit_discount_e5, l.tax_rate_e5 as rate_e5,
                 coalesce((select -sum(r.quantity_milli) from sale_line r where r.return_of_line = l.sale_line_id), 0) as returned
-           from sale_line l join tax t on t.tax_id = l.tax_id
+           from sale_line l
           where l.sale_id = $1 order by l.sequence`,
         [input.returnFor],
       );
@@ -191,8 +194,8 @@ export async function closeSale(input: CloseSaleInput, now: Date): Promise<Close
       sequence += 1;
       const t = lineTotals(line);
       await client.query(
-        "insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, quantity_milli, unit_price_e5, unit_discount_e5, price_e5, tax_e5, return_of_line) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
-        [input.venueId, saleId, sequence, line.productId, line.taxId, String(line.quantityMilli), String(line.unitPriceE5), String(line.unitDiscountE5), String(t.priceE5), String(t.taxE5), line.returnOfLine],
+        "insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, quantity_milli, unit_price_e5, unit_discount_e5, price_e5, tax_e5, return_of_line, tax_rate_e5) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        [input.venueId, saleId, sequence, line.productId, line.taxId, String(line.quantityMilli), String(line.unitPriceE5), String(line.unitDiscountE5), String(t.priceE5), String(t.taxE5), line.returnOfLine, String(line.taxRateE5)],
       );
     }
     for (const p of settled.payments) {
@@ -203,12 +206,12 @@ export async function closeSale(input: CloseSaleInput, now: Date): Promise<Close
       );
     }
 
-    const seq = await client.query("update register set invoice_sequence = invoice_sequence + 1 where register_id = $1 returning invoice_sequence", [input.registerId]);
-    const invoiceNumber = BigInt(seq.rows[0].invoice_sequence);
-    await client.query(
-      "update sale set status = 'CLOSED', invoice_number = $2, sale_date = $3, total_price_e5 = $4, total_tax_e5 = $5, due_cents = $6 where sale_id = $1",
-      [saleId, String(invoiceNumber), now, String(totals.priceE5), String(totals.taxE5), String(totals.dueCents)],
+    // The database checks the totals against the lines and payments and assigns the next invoice number.
+    const closed = await client.query(
+      "update sale set status = 'CLOSED', sale_date = $2, total_price_e5 = $3, total_tax_e5 = $4, due_cents = $5 where sale_id = $1 returning invoice_number",
+      [saleId, now, String(totals.priceE5), String(totals.taxE5), String(totals.dueCents)],
     );
+    const invoiceNumber = BigInt(closed.rows[0].invoice_number);
     await appendAudit(client, {
       venueId: input.venueId, actorId: input.staffUserId, action: isReturn ? "sale.returned" : "sale.closed",
       detail: { lines: computed.length, payments: settled.payments.length, due_cents: Number(totals.dueCents), invoice_number: Number(invoiceNumber) },

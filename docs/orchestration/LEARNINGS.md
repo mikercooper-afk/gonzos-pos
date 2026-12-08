@@ -11,3 +11,5 @@ Dated entries, newest at the bottom.
 - The first independent review found a high-severity gap (unlimited returns) that 108 passing tests and a 20 of 20 mutation score had missed. Mutation testing only measures the code that exists; it cannot see a rule that was never written. Review by a second agent stays mandatory.
 - Connecting tests as the database owner hid the fact that the role switch was not a real boundary. Tests now connect as the application login.
 - The local PostgreSQL instance is stopped between turns in this environment. Start it at the top of each run.
+- Review 2 showed that rules living only in application code are not rules: the application login could post what the code would refuse. Money rules now live in the database as well, and both are tested.
+- A reviewer's own mutation pass found 10 survivors after the builder had reported 20 of 20. The builder's mutants only cover what the builder thought of. Reviewer-chosen mutants are part of every review from now on.
