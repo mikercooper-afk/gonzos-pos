@@ -20,3 +20,13 @@ One entry per run. Real identities and measured results only.
 - Results: typecheck clean; 69 tests passed, 0 failed (4 files).
 - Mutation pass on src/modules/sale/calc.ts: 20 mutants, 18 killed first time. Survivor 1 (line price truncated instead of rounded) killed by a new test. Survivor 2 was an equivalent mutant on a redundant guard; the guard was removed. Final: 19 eligible, 19 killed.
 - Next run should do first: independent review of runs 1 and 2, then catalogue tables (products, taxes, product types, payment types) and the sale tables.
+
+## 2026-12-08, run 3 (same interactive session)
+
+- Worker: same session. One builder.
+- Slice: catalogue and sale tables (migration 0002) and the sale-closing coordinator (`src/modules/sale/record.ts`). Parity rows 3, 5, 8, 9, 10 at the storage and posting level.
+- Results: typecheck clean; 2 migrations applied; 108 tests passed, 0 failed (5 files).
+- Mutation pass on record.ts: 20 mutants, 18 killed first time. Two survivors (a return against another venue's sale; an inactive cash type used for change) each killed by a new test. Final: 20 of 20.
+- Database rules proved by test: a closed sale, its lines and its payments cannot be updated, deleted or added to by the app role or the owner; a refused sale leaves no rows and does not advance the invoice sequence; a repeated request posts once.
+- Not covered yet: a return is not checked against the quantities of the original sale; parked sales (SAVED) have no coordinator; store credit is a tender type only; no stock movement on sale; no screens.
+- Independent review: see the entry that follows.

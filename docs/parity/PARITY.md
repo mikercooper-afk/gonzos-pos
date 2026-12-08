@@ -8,14 +8,14 @@ Status: not started, built, verified, differs. Verified means the same inputs ga
 | 2 | Users, roles and permissions | users | not started | |
 | 3 | Products: SKU, name, supply price, active, brand, type, tags | products, brands, product_types, tags | not started | |
 | 4 | Composite products with a bill of materials | products/<id> composite_bom | not started | |
-| 5 | Taxes | taxes | not started | |
+| 5 | Taxes | taxes | built | Table and per-line rate; import from Lightspeed pending |
 | 6 | Price books | price_books | not started | |
 | 7 | Promotions (happy hour, weekday specials) | promotions | not started | |
-| 8 | Sale: open tab, lines, discounts, close | sales | not started | |
+| 8 | Sale: open tab, lines, discounts, close | sales | built in part | Close with lines and unit discounts built and tested; open tabs not built |
 | 8a | Sale arithmetic: ex-VAT price, line tax, totals, amount due | sales, line_items | built | 20 live figures reproduced in tests/parity/sale_arithmetic.test.ts; independent review pending |
-| 9 | Payment types and split payment | payment_types, sale payments | not started | |
+| 9 | Payment types and split payment | payment_types, sale payments | built | tests/sale_record.db.test.ts; import from Lightspeed pending |
 | 9a | Settling: split tender, change as negative Cash, refunds | sale payments | built | Live multi-payment figures reproduced; independent review pending |
-| 10 | Voids, returns and corrections (negative quantities) | sales statuses | not started | |
+| 10 | Voids, returns and corrections (negative quantities) | sales statuses | built in part | Returns built; voids and limits against the original sale not built |
 | 11 | Receipts and reprints | registers receipt settings | not started | |
 | 12 | Register closure and cash up | register closures (back office) | not started | |
 | 13 | Cash movements and payouts from the float | back office | not started | |

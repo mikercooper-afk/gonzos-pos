@@ -19,6 +19,8 @@ Highest priority first. One item per run. Tick an item only when its branch has 
 - [ ] S4. Tenders: cash and manual card entry, split tender, change due. Card is an amount only.
 - [ ] S5. Receipt and reprint from the original sale, no second posting.
 - [ ] S6. Void and refund with manager authorisation and audit.
+- [ ] S6a. A return may not exceed what was sold on the original sale, net of earlier returns. Check Lightspeed's rule first.
+- [ ] S7. Parked sales: save, retrieve, add and void lines, then close.
 
 ## Cash control
 
