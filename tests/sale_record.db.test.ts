@@ -481,6 +481,96 @@ describe("the database holds the line by itself", () => {
     expect(n).toEqual({ lines: 1, pays: 1 });
   });
 
+  test("the application login cannot shadow the real tables with temporary ones", async () => {
+    for (const sql of [
+      "create temp table product (like public.product)",
+      "create temp table sale_line (like public.sale_line)",
+      "create temp table sale_payment (like public.sale_payment)",
+      "create temp table register (like public.register)",
+      "create temp view sale_payment as select * from public.sale_payment",
+      "create function pg_temp.f() returns int language sql as 'select 1'",
+    ]) {
+      await expect(withTransaction((c) => c.query(sql))).rejects.toMatchObject({ code: "42501" });
+    }
+    const res = await owner().query(
+      `select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+        where n.nspname = 'public'
+          and (p.proconfig is null or not exists (select from unnest(p.proconfig) c where c = 'search_path=pg_catalog, public, pg_temp'))`);
+    expect(res.rows).toEqual([]);
+  });
+
+  test("even with temporary tables shadowing the catalogue, the rules read the real tables", async () => {
+    // The owner can still create temporary objects; the functions must ignore them.
+    const c = await owner().connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("create temp table product (like public.product)");
+      await c.query("insert into product select * from public.product where product_id = $1", [s.r40]);
+      await c.query("update product set price_excl_e5 = 1 where product_id = $1", [s.r40]);
+      await c.query("create temp table sale_payment (like public.sale_payment)");
+      const id = (await c.query("insert into public.sale (venue_id, register_id, staff_user_id, idempotency_key, status, created_at) values ($1, $2, $3, $4, 'SAVED', now()) returning sale_id", [s.venueId, s.registerId, s.staffId, randomUUID()])).rows[0].sale_id;
+      await c.query("savepoint a");
+      await expect(c.query("insert into public.sale_line (venue_id, sale_id, sequence, product_id, tax_id, tax_rate_e5, quantity_milli, unit_price_e5, price_e5, tax_e5) values ($1, $2, 1, $3, $4, 15000, 1000, 1, 1, 0)", [s.venueId, id, s.r40, s.taxId])).rejects.toMatchObject({ code: "23514" });
+      await c.query("rollback to savepoint a");
+      await c.query("insert into public.sale_line (venue_id, sale_id, sequence, product_id, tax_id, tax_rate_e5, quantity_milli, unit_price_e5, price_e5, tax_e5) values ($1, $2, 1, $3, $4, 15000, 1000, 3478000, 3478000, 521700)", [s.venueId, id, s.r40, s.taxId]);
+      await c.query("insert into sale_payment (sale_payment_id, venue_id, sale_id, payment_type_id, amount_cents, paid_at) values (gen_random_uuid(), $1, $2, $3, 4000, now())", [s.venueId, id, s.cash]); // lands in the temporary table
+      await c.query("savepoint b");
+      await expect(c.query("update public.sale set status = 'CLOSED', sale_date = now(), total_price_e5 = 3478000, total_tax_e5 = 521700, due_cents = 4000 where sale_id = $1", [id])).rejects.toThrow(/payments do not equal/);
+      await c.query("rollback to savepoint b");
+    } finally {
+      await c.query("ROLLBACK");
+      c.release();
+    }
+  });
+
+  test("the application login cannot call or attach the rule functions", async () => {
+    for (const fn of ["sale_refuse_change_when_final", "sale_line_rules", "sale_child_refuse_when_final", "sale_must_start_saved", "register_sequence_forward_only", "refuse_unless_read_committed"]) {
+      const has = (await withTransaction((c) => c.query("select has_function_privilege(current_user, $1, 'execute') as ok", [`public.${fn}()`]))).rows[0].ok;
+      expect([fn, has]).toEqual([fn, false]);
+    }
+    expect((await withTransaction((c) => c.query("select has_database_privilege(current_user, current_database(), 'temporary') as t"))).rows[0].t).toBe(false);
+  });
+
+  test("sales cannot be written from a stale snapshot", async () => {
+    const id = await openSale();
+    for (const level of ["repeatable read", "serializable"]) {
+      const c = await owner().connect();
+      try {
+        await c.query(`BEGIN ISOLATION LEVEL ${level}`);
+        await expect(c.query("insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, tax_rate_e5, quantity_milli, unit_price_e5, price_e5, tax_e5) values ($1, $2, 1, $3, $4, 15000, 1000, 435000, 435000, 65250)", [s.venueId, id, s.r5, s.taxId])).rejects.toMatchObject({ code: "25001" });
+        await c.query("ROLLBACK");
+        await c.query(`BEGIN ISOLATION LEVEL ${level}`);
+        await expect(c.query("insert into sale_payment (venue_id, sale_id, payment_type_id, amount_cents, paid_at) values ($1, $2, $3, 500, now())", [s.venueId, id, s.cash])).rejects.toMatchObject({ code: "25001" });
+        await c.query("ROLLBACK");
+        await c.query(`BEGIN ISOLATION LEVEL ${level}`);
+        await expect(c.query("update sale set status = 'VOIDED' where sale_id = $1", [id])).rejects.toMatchObject({ code: "25001" });
+        await c.query("ROLLBACK");
+        await c.query(`BEGIN ISOLATION LEVEL ${level}`);
+        await expect(c.query("insert into sale (venue_id, register_id, staff_user_id, idempotency_key, status, created_at) values ($1, $2, $3, $4, 'SAVED', now())", [s.venueId, s.registerId, s.staffId, randomUUID()])).rejects.toMatchObject({ code: "25001" });
+        await c.query("ROLLBACK");
+      } finally {
+        c.release();
+      }
+    }
+    await withTransaction(async (c) => {
+      await c.query("savepoint x");
+      await expect(c.query("set transaction isolation level repeatable read")).rejects.toBeDefined();
+    }).catch(() => undefined);
+  });
+
+  test("a voided return does not use up the original sale", async () => {
+    const sold = await closeSale(base({ lines: [{ productId: s.r40, quantityMilli: 1000n }], tenders: [{ paymentTypeId: s.cash, amountCents: 4000n }] }), now);
+    if (!sold.ok) throw new Error("setup failed");
+    const orig = (await owner().query("select sale_line_id from sale_line where sale_id = $1", [sold.sale.saleId])).rows[0].sale_line_id;
+    const abandoned = (await owner().query("insert into sale (venue_id, register_id, staff_user_id, idempotency_key, status, return_for, created_at) values ($1, $2, $3, $4, 'SAVED', $5, now()) returning sale_id", [s.venueId, s.registerId, s.staffId, randomUUID(), sold.sale.saleId])).rows[0].sale_id;
+    await owner().query("insert into sale_line (venue_id, sale_id, sequence, product_id, tax_id, tax_rate_e5, quantity_milli, unit_price_e5, price_e5, tax_e5, return_of_line) values ($1, $2, 1, $3, $4, 15000, -1000, 3478000, -3478000, -521700, $5)", [s.venueId, abandoned, s.r40, s.taxId, orig]);
+    const blocked = await closeSale(base({ returnFor: sold.sale.saleId, lines: [{ productId: s.r40, quantityMilli: -1000n }], tenders: [{ paymentTypeId: s.cash, amountCents: -4000n }] }), now);
+    expect(blocked).toEqual({ ok: false, fault: "exceeds_original" }); // an open return still reserves the quantity
+    await owner().query("update sale set status = 'VOIDED' where sale_id = $1", [abandoned]);
+    const ret = await closeSale(base({ returnFor: sold.sale.saleId, lines: [{ productId: s.r40, quantityMilli: -1000n }], tenders: [{ paymentTypeId: s.cash, amountCents: -4000n }] }), now);
+    expect(ret).toMatchObject({ ok: true, sale: { dueCents: -4000n } });
+  });
+
   test.each(["sale", "sale_line", "sale_payment"])("%s cannot be truncated, even by the owner", async (table) => {
     await expect(owner().query(`truncate ${table} cascade`)).rejects.toMatchObject({ code: "42501" });
   });

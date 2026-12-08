@@ -37,8 +37,10 @@ npm test                               # needs DATABASE_URL and MIGRATION_DATABA
 9. A closed sale, its lines and its payments never change, for any role. A sale can only close when its totals, payments and invoice number agree with what is stored.
 10. A return is tied to its original sale: negative lines only, products on the original, never more than was sold less earlier returns, at the original price.
 11. venue_id agrees between a row and everything it points at (composite foreign keys).
-12. The database enforces the sale rules itself: line arithmetic, product price and tax, return limits, totals, payments and the invoice number. The application login has only the grants that closing a sale needs.
+12. The database enforces the sale rules itself: line arithmetic, product price and tax, return limits, totals, payments and the invoice number. The application login has only the grants that closing a sale needs. Known gaps are listed in docs/quality/defects.json (R3-5): do not describe this boundary as complete until a reviewer has verified it.
 13. The tax rate is fixed on the line at the time of sale.
+14. Every database function has `set search_path = pg_catalog, public, pg_temp` and names tables with the schema. EXECUTE is never left with PUBLIC. The application login cannot create temporary objects.
+15. Sale, line and payment writes happen at read committed isolation only; the database refuses any other level.
 
 ## Human gates
 

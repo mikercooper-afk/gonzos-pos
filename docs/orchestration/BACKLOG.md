@@ -2,6 +2,13 @@
 
 Highest priority first. One item per run. Tick an item only when its branch has passing tests and an independent review recorded in LEDGER.md.
 
+## Open review findings (do these before anything else)
+
+- [ ] V1. Independent review of migration 0005 and run 6, repeating review 3's attacks as the application login.
+- [ ] V2. R3-5: database rules for inactive product, payment type and staff, and payment signs; decide whether closing moves behind one definer function.
+- [ ] V3. R3-7: lock order on an open sale. R3-8: tax rate backfill check. R3-11: overflow as a fault.
+- [ ] V4. R3-9: tests for the ten surviving reviewer mutants.
+
 ## Foundations
 
 - [ ] F0. Survey Lightspeed (API, browser or published docs) and complete docs/parity/PARITY.md with every function Gonzo's uses.

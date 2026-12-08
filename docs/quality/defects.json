@@ -108,7 +108,7 @@
     "severity": "medium",
     "summary": "A return recomputed tax from the current rate",
     "found": "2026-12-08 review 2",
-    "status": "fixed, review pending",
+    "status": "verified fixed by review 3",
     "evidence": "migration 0004 tax_rate_e5; test: the tax rate of the original sale is what a return refunds"
   },
   {
@@ -116,7 +116,7 @@
     "severity": "low",
     "summary": "Cumulative refunds not capped at what was paid (half a cent per return)",
     "found": "2026-12-08 review 2",
-    "status": "accepted: matches Lightspeed per-sale rounding; confirm in S6a",
+    "status": "accepted provisionally; review 3 says the Lightspeed evidence does not yet prove it; confirm in S6a",
     "evidence": "docs/reference/2026-12-08-sale-arithmetic.md rule 4"
   },
   {
@@ -124,7 +124,7 @@
     "severity": "medium",
     "summary": "Concurrent duplicate of a return was told exceeds_original",
     "found": "2026-12-08 review 2",
-    "status": "fixed, review pending",
+    "status": "verified fixed by review 3",
     "evidence": "test: simultaneous duplicates of one return all succeed"
   },
   {
@@ -132,7 +132,7 @@
     "severity": "medium",
     "summary": "A line insert could race a close and land in a closed sale",
     "found": "2026-12-08 review 2",
-    "status": "fixed, review pending",
+    "status": "partly fixed; see R3-3, R3-7",
     "evidence": "migration 0004: parent locked for share in the child trigger"
   },
   {
@@ -140,7 +140,7 @@
     "severity": "medium",
     "summary": "The database close check compared sums only; direct inserts could post invented lines",
     "found": "2026-12-08 review 2",
-    "status": "fixed, review pending",
+    "status": "NOT fixed by run 5 (review 3 broke it); see R3-1, R3-2, R3-5",
     "evidence": "migration 0004 sale_line_rules; test: the database refuses lines that break the sale rules"
   },
   {
@@ -148,7 +148,7 @@
     "severity": "low",
     "summary": "Grants wider than closeSale needs",
     "found": "2026-12-08 review 2",
-    "status": "fixed, review pending",
+    "status": "verified fixed by review 3",
     "evidence": "migration 0004 revokes; test list: the app login cannot ..."
   },
   {
@@ -156,7 +156,7 @@
     "severity": "low",
     "summary": "Invoice numbers could have gaps",
     "found": "2026-12-08 review 2",
-    "status": "fixed, review pending",
+    "status": "regressed in run 5 (review 3); refixed in run 6, review pending",
     "evidence": "close trigger assigns the number; app login has no register update"
   },
   {
@@ -164,7 +164,7 @@
     "severity": "low",
     "summary": "A sale with payments could be voided",
     "found": "2026-12-08 review 2",
-    "status": "fixed, review pending",
+    "status": "verified fixed by review 3",
     "evidence": "test: a sale with payments cannot be voided"
   },
   {
@@ -172,7 +172,7 @@
     "severity": "low",
     "summary": "Database rounding used floating point",
     "found": "2026-12-08 review 2",
-    "status": "fixed, review pending",
+    "status": "verified fixed by review 3",
     "evidence": "div_round; test: the database rounds exactly as the code does"
   },
   {
@@ -196,7 +196,95 @@
     "severity": "low",
     "summary": "Replay did not check the stored sale's status",
     "found": "2026-12-08 review 2",
-    "status": "fixed",
+    "status": "verified fixed by review 3 (untested: see R3-9)",
     "evidence": "record.ts replay"
+  },
+  {
+    "id": "R3-1",
+    "severity": "critical",
+    "summary": "Temporary objects shadowed tables inside the SECURITY DEFINER trigger: arbitrary SQL as the owner",
+    "found": "2026-12-08 review 3",
+    "status": "fixed in migration 0005, review pending",
+    "evidence": "tests: cannot shadow the real tables; rules read the real tables; revert checks 7 of 7"
+  },
+  {
+    "id": "R3-2",
+    "severity": "critical",
+    "summary": "Invoker trigger functions had no fixed search_path: a temporary product table let a sale close at an invented price",
+    "found": "2026-12-08 review 3",
+    "status": "fixed in migration 0005, review pending",
+    "evidence": "same tests"
+  },
+  {
+    "id": "R3-3",
+    "severity": "high",
+    "summary": "At repeatable read the rules read a stale snapshot: sale closed ignoring a committed line; original line returned twice",
+    "found": "2026-12-08 review 3",
+    "status": "fixed in migration 0005, review pending",
+    "evidence": "test: sales cannot be written from a stale snapshot"
+  },
+  {
+    "id": "R3-4",
+    "severity": "high",
+    "summary": "The definer function could be attached to the caller's own table to advance any register's sequence",
+    "found": "2026-12-08 review 3",
+    "status": "fixed in migration 0005, review pending",
+    "evidence": "test: cannot call or attach the rule functions"
+  },
+  {
+    "id": "R3-5",
+    "severity": "medium",
+    "summary": "Database accepts direct sales for inactive product, payment type or staff, and wrong-signed tenders; no audit event on direct posting",
+    "found": "2026-12-08 review 3",
+    "status": "OPEN",
+    "evidence": ""
+  },
+  {
+    "id": "R3-6",
+    "severity": "medium",
+    "summary": "A voided or abandoned return used up the original sale's quantity",
+    "found": "2026-12-08 review 3",
+    "status": "fixed for voided returns, review pending; an open return still reserves the quantity with no expiry",
+    "evidence": "test: a voided return does not use up the original sale"
+  },
+  {
+    "id": "R3-7",
+    "severity": "low",
+    "summary": "Share lock then update deadlocks on a shared open sale",
+    "found": "2026-12-08 review 3",
+    "status": "OPEN, must precede parked sales",
+    "evidence": ""
+  },
+  {
+    "id": "R3-8",
+    "severity": "low",
+    "summary": "Migration 0004 backfilled the current tax rate onto existing lines",
+    "found": "2026-12-08 review 3",
+    "status": "OPEN, no real data affected",
+    "evidence": ""
+  },
+  {
+    "id": "R3-9",
+    "severity": "low",
+    "summary": "Ten surviving reviewer mutants",
+    "found": "2026-12-08 review 3",
+    "status": "OPEN",
+    "evidence": "listed in LEDGER review 3 and the reviewer's finding 9"
+  },
+  {
+    "id": "R3-11",
+    "severity": "low",
+    "summary": "Large quantity times price overflows instead of returning out_of_range",
+    "found": "2026-12-08 review 3",
+    "status": "OPEN, unverified",
+    "evidence": ""
+  },
+  {
+    "id": "R3-OWNER",
+    "severity": "medium",
+    "summary": "The migration owner is a superuser in the workspace database",
+    "found": "2026-12-08 review 3",
+    "status": "OPEN: environment issue; production must use a non-superuser owner",
+    "evidence": ""
   }
 ]

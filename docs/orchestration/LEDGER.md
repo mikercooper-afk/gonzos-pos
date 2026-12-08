@@ -65,4 +65,30 @@ One entry per run. Real identities and measured results only.
 - Not fixed: the provisioning script still sends the password as text in the statement (logging is suppressed for the transaction instead); `app_role` is a cluster-wide role name; no automated test for the migrator or the provisioning script.
 - Results: 4 migrations (0004 applied over the existing scratch data and to an empty database); typecheck clean; 169 tests passed, 0 failed (5 files).
 - Mutation pass on the reviewer's survivors and the new logic: 12 mutants, 11 killed first time; the survivor (request hash ignoring the original sale of a return) killed by a new test. Final 12 of 12.
-- Independent review of this commit: PENDING at the time of writing.
+- Independent review of this commit: review 3 below. REJECTED.
+
+## 2026-12-08, review 3 (independent): REJECT
+
+- Reviewer: a third, separate reviewer agent, read-only, new to the code. Reviewed commit `279123ca1b1edd01f6f060c2ca11dfc90e25aa7f`.
+- What it ran: typecheck, migrate, the 169-test suite (all passed); 53 direct statements as the application login; definer and temporary-table attacks; two-connection isolation probes; three concurrency runs (40 sales, 10 returns, duplicates and competing returns: no deadlock, no gap, no over-return through closeSale); migrations 0001 to 0004 into a scratch schema; 25 mutants (15 killed, 10 survived).
+- Financial verification: 9,514 comparisons between calc.ts and the database functions, 0 mismatches. closeSale itself behaved correctly throughout.
+- Verdict: REJECT. The claim in run 5 that a direct insert by the application login cannot post what closeSale would refuse was false. 2 critical, 2 high, 2 medium, 5 low.
+  - Critical: the application login could create temporary tables or views that the trigger functions read instead of the real tables, including inside the SECURITY DEFINER function, which let it run SQL as the owner and close sales at invented prices.
+  - High: at repeatable read isolation the rules read a stale snapshot, allowing a sale to close ignoring a committed line and an original line to be returned twice. The definer function could be attached to the caller's own table to advance any register's invoice sequence.
+- Correction to run 5: the statements "the application cannot advance the sequence without a sale" and "a direct insert cannot post what closeSale would refuse" were wrong when written.
+
+## 2026-12-08, run 6 (same interactive session): fixes from review 3
+
+- Worker: same builder session. Branch `fix/review-3-database-boundary`.
+- Fixed in migration 0005: every function has a fixed search_path with pg_temp last, and the definer function names its tables with the schema (findings 1 and 2); the application login can no longer create temporary objects; EXECUTE on all functions is revoked from public and the definer function refuses to run for any table but public.sale (finding 4); sale, line and payment writes are refused at any isolation level other than read committed (finding 3); lines on a voided return no longer count against the original, in the trigger and in closeSale (finding 6).
+- NOT fixed, for the next cycle, in this order:
+  1. Finding 5 (medium): the database still accepts a direct insert for an inactive product, inactive payment type or inactive staff member, and has no rule on payment signs. Direct posting writes no audit event.
+  2. Finding 7: `for share` then update of the same sale deadlocks when two connections work on one open sale. Must be solved before parked sales.
+  3. Finding 8: migration 0004 backfilled today's tax rate onto old lines. No real data exists; add a check before any does.
+  4. Finding 9: ten surviving reviewer mutants (replay of a non-closed sale, 100 percent discount, LIMIT boundary, return line rate, product and tax comparisons, a return naming a closed return, the share lock, the void check).
+  5. Finding 11: a very large quantity times price overflows in the insert instead of returning out_of_range.
+  6. The migration owner is a superuser in the workspace database. A production deployment must use a non-superuser owner.
+  7. R2-2: confirm against Lightspeed whether several partial returns can refund more than was paid.
+- Results: 5 migrations apply to an empty database; typecheck clean; 174 tests passed, 0 failed (5 files).
+- Revert checks on a scratch database: 7 single reversions of the new protections (temporary privilege, both search paths, public execute, each of the three isolation guards). 7 of 7 made the suite fail.
+- Independent review of this commit: PENDING. The first job of the next cycle is to have a new reviewer check this fix, with the same attacks review 3 used, before any new feature work.

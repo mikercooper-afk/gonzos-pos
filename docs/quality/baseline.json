@@ -1,5 +1,5 @@
 {
-  "measured_at": "2026-12-08T08:10:00Z",
+  "measured_at": "2026-12-08T09:00:00Z",
   "environment": {
     "node": "22.23.5",
     "npm": "10.9.9",
@@ -15,9 +15,9 @@
   "results": {
     "npm_audit_vulnerabilities": 0,
     "typecheck_errors": 0,
-    "migrations_applied": 4,
+    "migrations_applied": 5,
     "test_files_passed": 5,
-    "tests_passed": 169,
+    "tests_passed": 174,
     "tests_failed": 0,
     "tests_todo": 0
   },
@@ -67,7 +67,7 @@
         "low": 5
       }
     },
-    "re_review_of_fixes": "review 2 done; review of run 5 pending",
+    "re_review_of_fixes": "review of run 6 (migration 0005) pending",
     "review_2": {
       "commit": "2c8a6ad6caa128e654c05839772fa37709b0310a",
       "verdict": "APPROVE WITH FINDINGS",
@@ -82,6 +82,28 @@
         "eligible": 25,
         "killed": 15
       }
+    },
+    "review_3": {
+      "commit": "279123ca1b1edd01f6f060c2ca11dfc90e25aa7f",
+      "verdict": "REJECT",
+      "financial_mismatches": 0,
+      "findings": {
+        "critical": 2,
+        "high": 2,
+        "medium": 2,
+        "low": 5
+      },
+      "reviewer_mutants": {
+        "eligible": 25,
+        "killed": 15
+      }
     }
+  },
+  "open_defects": {
+    "critical": 0,
+    "high": 0,
+    "medium": 2,
+    "low": 4,
+    "note": "critical and high fixes are unreviewed"
   }
 }

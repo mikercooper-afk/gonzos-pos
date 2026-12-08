@@ -14,6 +14,8 @@ How each run works. Every run changes one rule here and cites its evidence. Remo
 10. For every money movement, write down the abuse cases first (too much, twice, wrong owner, wrong sign, wrong venue) and test each one.
 12. Every money rule is enforced twice: in the coordinator, and in the database by constraint or trigger. Test the database rule by direct insert.
 13. The reviewer runs its own mutants. The builder's mutation score alone is not evidence.
+14. Every new database function: fixed search_path with pg_temp last, schema-qualified table names, EXECUTE revoked from public, and for a definer function a check of the table it runs on. Add a revert check for each.
+15. A security claim goes in the ledger as 'claimed, under review' until an independent reviewer has attacked it as the application login.
 11. Tests connect as the application login. The owner connection is for seeding and for proving that triggers bind the owner too.
 
 ## Change log
@@ -24,3 +26,5 @@ How each run works. Every run changes one rule here and cites its evidence. Remo
 | 2026-12-08 | 11 | Added | Review 1 finding 7: owner connection hid a missing privilege boundary |
 | 2026-12-08 | 12 | Added | Review 2 finding 5: direct inserts posted invented lines |
 | 2026-12-08 | 13 | Added | Review 2: 10 of 25 reviewer mutants survived after the builder reported 20 of 20 |
+| 2026-12-08 | 14 | Added | Review 3 findings 1, 2 and 4: temporary-object shadowing and a public definer function |
+| 2026-12-08 | 15 | Added | Review 3: run 5 recorded a boundary as complete that a reviewer then broke |

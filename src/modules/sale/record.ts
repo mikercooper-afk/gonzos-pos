@@ -116,7 +116,7 @@ export async function closeSale(input: CloseSaleInput, now: Date): Promise<Close
       if (committedMeanwhile) return committedMeanwhile;
       const sold = await client.query(
         `select l.sale_line_id, l.product_id, l.tax_id, l.quantity_milli, l.unit_price_e5, l.unit_discount_e5, l.tax_rate_e5 as rate_e5,
-                coalesce((select -sum(r.quantity_milli) from sale_line r where r.return_of_line = l.sale_line_id), 0) as returned
+                coalesce((select -sum(r.quantity_milli) from sale_line r join sale rs on rs.sale_id = r.sale_id where r.return_of_line = l.sale_line_id and rs.status <> 'VOIDED'), 0) as returned
            from sale_line l
           where l.sale_id = $1 order by l.sequence`,
         [input.returnFor],
