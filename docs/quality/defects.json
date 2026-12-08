@@ -612,16 +612,16 @@
   "severity": "high",
   "summary": "Exit 0 \"1 applied\" and the record table is gone when the migrator's session ends, with every earlier record. As the non-superuser owner, no commit-time work needed: the file creates a composite type in pg_temp with the table's three columns and runs `alter table public.schema_migrations of pg_temp.<type>`. The temporary type is dropped with cascade at session end and takes the typed table with it. The next run makes an empty table and fails on the first object that exists. Check 6 does not look at pg_class.reloftype. Not a regression: the parent gives the same exit 0",
   "found": "2026-12-08 review 11",
-  "status": "OPEN: the structure check requires reloftype = 0 and no pg_depend row from the table or its columns to anything in a temporary schema; review 11's file as a test, with the table read from a second connection after the migrator has exited",
-  "evidence": ""
+  "status": "fixed in run 14 (commit e05a67c), verified by review 12 (ran on the commit and on the parent)",
+  "evidence": "tests/migrator.db.test.ts: review 11 file 1; a typed table of a permanent type; the typed table made at the commit itself is reported, not prevented"
  },
  {
   "id": "R11-2",
   "severity": "high",
   "summary": "Check 6 does not look at the columns or their types. (a) The file creates a domain in pg_temp over text and changes checksum to it: exit 0 \"1 applied\", the column is dropped when the session ends, the next run fails with column \"checksum\" does not exist. (b) The file changes name to an enum with an implicit cast to text through its own function and renames the enum label in a deferred trigger that fires at the migrator's own `set constraints all immediate`: the read-back finds the record through the cast, exit 0 \"1 applied\", and every other reader sees another name; the next run says an applied migration is missing. Not a regression ((a) run on the parent, (b) by reading)",
   "found": "2026-12-08 review 11",
-  "status": "OPEN: the structure check requires exactly the columns name, checksum, applied_at with the type oids of pg_catalog text, text, timestamptz; both of review 11's files as tests read from a second connection after the migrator has exited; say in the header what is still unchecked",
-  "evidence": ""
+  "status": "fixed in run 14 (commit e05a67c), verified by review 12 (both files ran on the commit and on the parent). What the check still does not look at is in the migrator header; see R12-1 and R12-2",
+  "evidence": "tests/migrator.db.test.ts: review 11 files 2a and 2b, and one test for each compared field (added column, removed column, type, modifier, null, collation, order)"
  },
  {
   "id": "R11-3",
@@ -636,7 +636,31 @@
   "severity": "low",
   "summary": "Test gap, no behaviour defect: no test pins the ONLY on the list read at the start (builder mutant m02 and reviewer mutant 2 survive). The structure check refuses any inheritance before the list is read, so the two are the same to an observer; the test of a child made by hand asserts the ghost row is not reported, which holds with or without ONLY",
   "found": "2026-12-08 run 13 and review 11",
-  "status": "OPEN: state it in the code as defence in depth, or drop the assertion that proves nothing",
+  "status": "closed in run 14: stated in the code as defence in depth, as review 11 asked; no test",
+  "evidence": "scripts/migrate.mjs, comment above the list read at the start"
+ },
+ {
+  "id": "R12-1",
+  "severity": "medium",
+  "summary": "Exit 0 \"1 applied\" and applied_at is dropped from every record when the migrator's session ends: the file drops applied_at and adds it again as `timestamptz generated always as (pg_temp.f(name)) stored not null` on a temporary function. The function dependency sits on the pg_attrdef row, which depends internally on the column; check 6 reads only pg_depend rows of the table itself and does not compare attgenerated. No record is lost and the next run refuses to start (\"nothing applied ... found: name text not null, checksum text not null\"), which the parent did not notice at all. Not a regression: the parent gives the same exit 0. The header's \"hangs on nothing else\" and \"losing one of those makes a later insert fail or changes nothing\" do not hold for this case",
+  "found": "2026-12-08 review 12 (ran)",
+  "status": "OPEN: compare attgenerated and attidentity (both empty) in the column signature, or refuse any pg_depend row of the table's pg_attrdef entries other than on its own column; review 12's file as a test read after the migrator has exited; correct the two header sentences",
+  "evidence": ""
+ },
+ {
+  "id": "R12-2",
+  "severity": "low",
+  "summary": "A default on applied_at that calls a temporary function gets exit 0; the default goes when the session ends and the next honest file fails loudly on the not-null constraint until the default is restored. No record lost. Disclosed in the migrator header (defaults are not checked). A check constraint, an expression index and a unique index on temporary objects also got exit 0 and changed nothing for the next run",
+  "found": "2026-12-08 review 12 (ran)",
+  "status": "OPEN: with R12-1, the same pg_attrdef dependency read would refuse it",
+  "evidence": ""
+ },
+ {
+  "id": "R12-3",
+  "severity": "low",
+  "summary": "Test gaps, no behaviour defect: (a) no test fails when column names are left out of the comparison (review 12 ran a name and checksum swap with the key moved against the commit: refused); (b) no test fails when the check before each file skips the new parts, which only another session changing the table between the start and the file can reach",
+  "found": "2026-12-08 review 12 (mutants)",
+  "status": "OPEN: (a) add the swap as a test; (b) a comment as for R11-4",
   "evidence": ""
  }
 ]

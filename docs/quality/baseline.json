@@ -1,5 +1,5 @@
 {
-  "measured_at": "2026-12-08 run 13 (hourly), commit 635da87 (merge of f6df2de761c173ebd291d62d2c8b57e36a2b9456 into develop)",
+  "measured_at": "2026-12-08 run 14 (hourly), reviewed commit e05a67c1a2bc1504e654a999a49e2b42268f39af (its merge into develop adds no code)",
   "environment": {
     "node": "22.23.5",
     "npm": "10.9.9",
@@ -13,11 +13,11 @@
     "npx vitest run"
   ],
   "results": {
-    "npm_audit_vulnerabilities": "unknown (not re-run in run 13; 0 when last measured)",
+    "npm_audit_vulnerabilities": "unknown (not re-run in run 14; 0 when last measured)",
     "typecheck_errors": 0,
     "migrations_applied": 6,
     "test_files_passed": 8,
-    "tests_passed": 285,
+    "tests_passed": 303,
     "tests_failed": 0,
     "tests_todo": 0
   },
@@ -101,6 +101,20 @@
       "killed": 7,
       "survived": 1,
       "note": "the same redundant layer"
+    },
+    {
+      "scope": "scripts/migrate.mjs review 11 fixes, run 14 (builder)",
+      "eligible": 24,
+      "killed": 23,
+      "survived": 1,
+      "note": "m17 (dependencies not sorted) survived first and is killed after one test was reordered; m01 to m16 and m18 to m24 were run before that reorder and not again. Survivor m24: the pg_depend read without classid = pg_class, which differs only if another catalog holds a row with the table's oid; no test builds that"
+    },
+    {
+      "scope": "scripts/migrate.mjs, review 12 (reviewer)",
+      "eligible": 12,
+      "killed": 10,
+      "survived": 2,
+      "note": "column name ignored; the check before each file skipping the new parts (R12-3)"
     }
   ],
   "unknown": [
