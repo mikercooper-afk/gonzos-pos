@@ -200,6 +200,42 @@ describe("dates in order", () => {
   });
 });
 
+// The two survivors of the mutation passes (builder m19 and m23, reviewer M15
+// and M9). Added after review 13, so not seen by that reviewer.
+describe("a sale with nothing due", () => {
+  // Owner connection: only the owner can add a product.
+  const freeProduct = async (): Promise<string> =>
+    (await owner().query("insert into product (venue_id, sku, name, tax_id, price_excl_e5) values ($1, $2, $2, $3, 0) returning product_id", [s.venueId, `FREE-${randomUUID()}`, s.taxId])).rows[0].product_id;
+  const freeLine = (saleId: string, productId: string) => line(saleId, productId, 0);
+  const closeFree = (saleId: string, saleDate: string) =>
+    app().query("update sale set status = 'CLOSED', sale_date = $2, total_price_e5 = 0, total_tax_e5 = 0, due_cents = 0 where sale_id = $1", [saleId, saleDate]);
+
+  test("with no payments it still cannot close before it was opened; the same instant closes", async () => {
+    const id = await openSale({ createdAt: T1 });
+    await freeLine(id, await freeProduct());
+    await expect(closeFree(id, T0)).rejects.toMatchObject({ ...rule, message: expect.stringMatching(/sale date is before/) });
+    expect(await statusOf(id)).toBe("SAVED");
+    await closeFree(id, T1);
+    expect(await statusOf(id)).toBe("CLOSED");
+  });
+
+  test("it is settled as a sale, not as a refund: a tender with cash change closes, a negative card payment does not", async () => {
+    const product = await freeProduct();
+    const bad = await openSale();
+    await freeLine(bad, product);
+    await pay(bad, s.cash, 500);
+    await pay(bad, s.card, -500);
+    await expect(closeFree(bad, T2)).rejects.toMatchObject({ ...rule, message: expect.stringMatching(/negative payment/) });
+    expect(await statusOf(bad)).toBe("SAVED");
+    const good = await openSale();
+    await freeLine(good, product);
+    await pay(good, s.card, 500);
+    await pay(good, s.cash, -500);
+    await closeFree(good, T2);
+    expect(await statusOf(good)).toBe("CLOSED");
+  });
+});
+
 describe("a final sale always has its audit event", () => {
   test("a direct close writes one sale.closed event with the staff member, the sale date and the stored figures", async () => {
     const mark = await auditMark();
