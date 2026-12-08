@@ -1,5 +1,5 @@
 {
-  "measured_at": "2026-12-08 run 9 (hourly), commit 6fef3a669468c5e3101d7163c2e5e32e5440d99e",
+  "measured_at": "2026-12-08 run 10 (hourly), commit 6aa4aef9a9b066369f3e5b218851d41b99398190",
   "environment": {
     "node": "22.23.5",
     "npm": "10.9.9",
@@ -13,11 +13,11 @@
     "npx vitest run"
   ],
   "results": {
-    "npm_audit_vulnerabilities": "unknown (not re-run in run 9; 0 when last measured)",
+    "npm_audit_vulnerabilities": "unknown (not re-run in run 10; 0 when last measured)",
     "typecheck_errors": 0,
     "migrations_applied": 6,
     "test_files_passed": 8,
-    "tests_passed": 221,
+    "tests_passed": 237,
     "tests_failed": 0,
     "tests_todo": 0
   },
@@ -61,6 +61,13 @@
       "scope": "scripts/migrate.mjs, review 7 (reviewer; 1 survivor equivalent, 2 real: R7-6)",
       "eligible": 27,
       "killed": 24
+    },
+    {
+      "scope": "scripts/migrate.mjs review 7 fixes, run 10 (builder)",
+      "eligible": 29,
+      "killed": 25,
+      "survived": 4,
+      "note": "1 equivalent (explicit rollback also done by the catch); 3 redundant layers (unqualified operators, unguarded owner check, unguarded default check: each is covered by the other layer; both layers off is killed). Two pairs (unqualified operators with one unguarded pre-file check) also survive: untested"
     }
   ],
   "unknown": [
@@ -166,13 +173,29 @@
         "survived_real": 2,
         "survived_equivalent_or_contrived": 4
       }
+    },
+    "review_8": {
+      "commit": "6aa4aef9a9b066369f3e5b218851d41b99398190",
+      "reviewer": "ad39f942a38d2cfae",
+      "verdict": "APPROVE WITH FINDINGS",
+      "findings": {
+        "critical": 0,
+        "high": 0,
+        "medium": 0,
+        "low": 5
+      },
+      "reviewer_mutants": {
+        "eligible": 16,
+        "killed": 15,
+        "survived_equivalent_or_contrived": 1
+      }
     }
   },
   "open_defects": {
     "unknown": 1,
-    "medium": 3,
-    "low": 14,
-    "note": "counted from defects.json entries whose status starts with OPEN (case-insensitive); F2 is partly fixed and carried by R6-1; no critical or high is open"
+    "medium": 2,
+    "low": 16,
+    "note": "counted from defects.json entries whose status starts with OPEN (case-insensitive); no critical or high is open"
   },
-  "lightspeed_access": "none in run 8 (no token; plain request to the store got no HTTP response, code 000)"
+  "lightspeed_access": "none in run 10 (no token; plain request to the store got no HTTP response, code 000)"
 }

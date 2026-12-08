@@ -1,4 +1,4 @@
-// The migrator's guards (reviews 5 and 6, 8 December 2026).
+// The migrator's guards (reviews 5, 6 and 7, 8 December 2026).
 //
 // The default that keeps new functions from PUBLIC (migration 0006) is stored
 // per database for the role that ran it. Review 5 (F2): a file run by another
@@ -9,6 +9,13 @@
 // So from migration 0006 on the migrator also requires the default of the
 // current role before a file, and inside the file's transaction refuses to
 // commit while any function outside the system schemas is executable by PUBLIC.
+// Review 7 (R7-1 to R7-6): that check could be passed by a file that ends the
+// transaction, defers a grant to the commit, or leaves a hostile operator on
+// the search_path, and it told system functions apart by schema name. Each
+// route is reproduced at the end of this file.
+//
+// Every test builds its own scratch database, so the tests do not depend on
+// each other or on their order.
 //
 // Runs scripts/migrate.mjs as a child process against its own scratch
 // databases. MIGRATION_DATABASE_URL must be a superuser here: the tests create
@@ -34,7 +41,9 @@ const password = randomBytes(12).toString("hex");
 const repoMigrations = join(import.meta.dirname, "..", "db", "migrations");
 const script = join(import.meta.dirname, "..", "scripts", "migrate.mjs");
 const fileCount = readdirSync(repoMigrations).filter((f) => f.endsWith(".sql")).length;
-const CHILD_TIMEOUT_MS = 30_000;
+// Below the vitest test timeout (20 s, vitest.config.ts), so a hung migrator is
+// reported as a hung migrator and not as a test that ran out of time.
+const CHILD_TIMEOUT_MS = 15_000;
 
 const databases: string[] = [];
 const directories: string[] = [];
@@ -47,11 +56,15 @@ const urlFor = (db: string, user?: string, role?: string): string => {
   return u.toString();
 };
 type Run = { code: number; out: string; err: string; timedOut: boolean };
-const migrate = (url: string, dir?: string): Promise<Run> => new Promise((resolve) => {
+const migrate = (url: string, dir?: string): Promise<Run> => new Promise((resolve, reject) => {
   const env: NodeJS.ProcessEnv = { ...process.env, MIGRATION_DATABASE_URL: url };
   delete env.MIGRATIONS_DIR;
   if (dir) env.MIGRATIONS_DIR = dir;
   execFile(process.execPath, [script], { env, timeout: CHILD_TIMEOUT_MS, killSignal: "SIGKILL" }, (error, stdout, stderr) => {
+    if (error?.killed) {
+      reject(new Error(`the migrator did not finish within ${CHILD_TIMEOUT_MS} ms and was killed`));
+      return;
+    }
     resolve({
       code: error ? (typeof error.code === "number" ? error.code : 1) : 0,
       out: stdout, err: stderr, timedOut: Boolean(error?.killed),
@@ -84,13 +97,17 @@ const probe = (name: string): string =>
 // A scratch database owned and fully migrated by ownerRole, and a private copy
 // of the migrations to add files to. otherRole can do everything a migration
 // needs in it, so only the migrator's own checks stand in its way.
-const scratch = async (): Promise<{ db: string; dir: string }> => {
+const empty = async (owner: string): Promise<{ db: string; dir: string }> => {
   const db = `zz_migrator_${tag}_${databases.length}`;
   databases.push(db);
-  await query(adminUrl, `create database ${db} owner ${ownerRole}`);
+  await query(adminUrl, `create database ${db} owner ${owner}`);
   const dir = mkdtempSync(join(tmpdir(), "gonzos-migrations-"));
   directories.push(dir);
   cpSync(repoMigrations, dir, { recursive: true });
+  return { db, dir };
+};
+const scratch = async (): Promise<{ db: string; dir: string }> => {
+  const { db, dir } = await empty(ownerRole);
   const r = await migrate(urlFor(db, ownerRole));
   expect([r.code, r.out.trim(), r.err]).toEqual([0, `migrate: ${fileCount} applied, 0 already in place`, ""]);
   await query(urlFor(db), `grant create, usage on schema public to ${otherRole}`);
@@ -112,11 +129,8 @@ afterAll(async () => {
 });
 
 describe("the migrator only applies files as the role that owns the sale tables", () => {
-  let db = "";
-  let dir = "";
-
   test("an empty database is migrated in full by a role that is not a superuser, and it holds the default", async () => {
-    ({ db, dir } = await scratch());
+    const { db } = await scratch();
     expect((await applied(db)).length).toBe(fileCount);
     expect(await openToEveryone(db)).toEqual([]);
     const acl = (await query(urlFor(db), "select defaclrole::regrole::text as role, defaclnamespace::int as ns, defaclobjtype as t from pg_default_acl")).rows;
@@ -128,9 +142,12 @@ describe("the migrator only applies files as the role that owns the sale tables"
       "select rolname from pg_roles where rolname = any($1) and (rolsuper or rolcreaterole or rolcreatedb or rolreplication or rolbypassrls)",
       [[ownerRole, otherRole, memberRole]])).rows;
     expect(rows).toEqual([]);
+    const made = (await query(adminUrl, "select count(*)::int as n from pg_roles where rolname = any($1)", [[ownerRole, otherRole, memberRole]])).rows[0].n;
+    expect(made).toBe(3);
   });
 
   test("a later file is refused for any other role, even a superuser, and nothing of it is stored", async () => {
+    const { db, dir } = await scratch();
     writeFileSync(join(dir, "9001_probe.sql"), probe("zz_late_one"));
     for (const url of [urlFor(db, otherRole), urlFor(db)]) {
       const r = await migrate(url, dir);
@@ -145,8 +162,10 @@ describe("the migrator only applies files as the role that owns the sale tables"
   });
 
   test("the check is made before every file, not only the first", async () => {
-    // The first new file hands the sale table to the other role, so the role
-    // that ran it no longer owns the tables when the second file is reached.
+    const { db, dir } = await scratch();
+    // The second new file hands the sale table to the other role, so the role
+    // that ran it no longer owns the tables when the third file is reached.
+    writeFileSync(join(dir, "9001_probe.sql"), probe("zz_late_one"));
     writeFileSync(join(dir, "9002_give_away.sql"), `alter table public.sale owner to ${otherRole};\n`);
     writeFileSync(join(dir, "9003_probe.sql"), probe("zz_late_two"));
     const r = await migrate(urlFor(db, ownerRole), dir);
@@ -164,14 +183,22 @@ describe("the migrator only applies files as the role that owns the sale tables"
   });
 
   test("with nothing left to apply, a role that owns nothing can still run the migrator as a no-op", async () => {
-    rmSync(join(dir, "9003_probe.sql"));
-    await query(urlFor(db), `alter table public.sale owner to ${ownerRole}`);
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_probe.sql"), probe("zz_late_one"));
+    writeFileSync(join(dir, "9002_table.sql"), "create table public.zz_plain (n int);\n");
+    const first = await migrate(urlFor(db, ownerRole), dir);
+    expect([first.code, first.out.trim(), first.err]).toEqual([0, `migrate: 2 applied, ${fileCount} already in place`, ""]);
+    const owned = (await query(urlFor(db), "select count(*)::int as n from pg_class where relowner = $1::regrole", [otherRole])).rows[0].n;
+    expect(owned).toBe(0);
     const r = await migrate(urlFor(db, otherRole), dir);
-    expect([r.code, r.out.trim()]).toEqual([0, `migrate: 0 applied, ${fileCount + 2} already in place`]);
-    expect(await functionExists(db, "zz_late_two")).toBe(false);
+    expect([r.code, r.out.trim(), r.err]).toEqual([0, `migrate: 0 applied, ${fileCount + 2} already in place`, ""]);
   });
 
   test("a missing applied file is reported against the directory that was read", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_probe.sql"), probe("zz_late_one"));
+    const first = await migrate(urlFor(db, ownerRole), dir);
+    expect(first.code).toBe(0);
     rmSync(join(dir, "9001_probe.sql"));
     const r = await migrate(urlFor(db, ownerRole), dir);
     expect(r.code).toBe(1);
@@ -334,12 +361,7 @@ describe("no file commits while a function is executable by PUBLIC (review 6, R6
   });
 
   test("the checks begin in the same run that applies migration 0006", async () => {
-    const db = `zz_migrator_${tag}_${databases.length}`;
-    databases.push(db);
-    await query(adminUrl, `create database ${db} owner ${ownerRole}`);
-    const dir = mkdtempSync(join(tmpdir(), "gonzos-migrations-"));
-    directories.push(dir);
-    cpSync(repoMigrations, dir, { recursive: true });
+    const { db, dir } = await empty(ownerRole);
     writeFileSync(join(dir, "9001_open.sql"), `${probe("zz_same_run")}grant execute on function public.zz_same_run() to public;\n`);
     const r = await migrate(urlFor(db, ownerRole), dir);
     expect(r.code).toBe(1);
@@ -350,28 +372,305 @@ describe("no file commits while a function is executable by PUBLIC (review 6, R6
   });
 
   test("migration 0006 itself is held to it: a function left open by an earlier file stops it", async () => {
-    // Five migrations, then a function left open before 0006 runs.
-    const db = `zz_migrator_${tag}_${databases.length}`;
-    databases.push(db);
-    await query(adminUrl, `create database ${db} owner ${ownerRole}`);
-    const dir = mkdtempSync(join(tmpdir(), "gonzos-migrations-"));
-    directories.push(dir);
-    cpSync(repoMigrations, dir, { recursive: true });
+    // Every migration but 0006, then a function left open before 0006 runs.
+    const { db, dir } = await empty(ownerRole);
     const sixth = "0006_default_privileges.sql";
-    const held = join(tmpdir(), `gonzos-held-${tag}.sql`);
-    cpSync(join(dir, sixth), held);
+    // Kept in a directory of its own that afterAll removes, whatever happens here.
+    const aside = mkdtempSync(join(tmpdir(), "gonzos-held-"));
+    directories.push(aside);
+    cpSync(join(dir, sixth), join(aside, sixth));
     rmSync(join(dir, sixth));
     writeFileSync(join(dir, "0005a_open.sql"), probe("zz_left_open"));
+    const withoutSixth = fileCount - 1;
     const first = await migrate(urlFor(db, ownerRole), dir);
-    expect([first.code, first.out.trim()]).toEqual([0, `migrate: ${fileCount} applied, 0 already in place`]);
+    expect([first.code, first.out.trim()]).toEqual([0, `migrate: ${withoutSixth + 1} applied, 0 already in place`]);
+    expect((await applied(db)).length).toBe(withoutSixth + 1);
     expect(await openToEveryone(db)).toEqual(["zz_left_open()"]);
-    cpSync(held, join(dir, sixth));
-    rmSync(held);
+    cpSync(join(aside, sixth), join(dir, sixth));
     const r = await migrate(urlFor(db, ownerRole), dir);
     expect(r.code).toBe(1);
     expect(r.err).toContain(sixth);
     expect(r.err).toMatch(/executable by PUBLIC/);
     expect(r.err).toContain("zz_left_open()");
     expect(await applied(db)).not.toContain(sixth);
+  });
+});
+
+const grantTo = (name: string): string => `grant execute on function public.${name}() to public;\n`;
+// Tried as PUBLIC would: a login with no rights of its own beyond the schema.
+const callableByOther = async (db: string, call: string): Promise<boolean> => {
+  try { await query(urlFor(db, otherRole), `select ${call}`); return true; } catch { return false; }
+};
+
+describe("a file that ends the migrator's transaction is reported for what it is (review 7, R7-1)", () => {
+  test("a file with COMMIT: not recorded, and the message says its work may be committed and names what is open", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_commit.sql"), `${probe("zz_committed")}${grantTo("zz_committed")}commit;\n`);
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9001_commit.sql");
+    expect(r.err).toMatch(/ended the migrator's transaction/);
+    expect(r.err).toMatch(/NOT recorded as applied/);
+    expect(r.err).toMatch(/may be committed/);
+    expect(r.err).toContain("public.zz_committed()");
+    // It must not claim the file left nothing behind.
+    expect(r.err).not.toMatch(/9001_commit\.sql not applied/);
+    expect(await applied(db)).not.toContain("9001_commit.sql");
+    // The truth the message has to match: the function is there and open.
+    expect(await functionExists(db, "zz_committed")).toBe(true);
+    expect(await openToEveryone(db)).toEqual(["zz_committed()"]);
+    // And no later run goes ahead as if nothing had happened.
+    const again = await migrate(urlFor(db, ownerRole), dir);
+    expect(again.code).toBe(1);
+    expect(again.err).toContain("public.zz_committed()");
+    expect(again.err).toMatch(/executable by PUBLIC/);
+  });
+
+  test("a file that commits and opens a transaction of its own is refused too, and its second half is rolled back", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_swap.sql"), "create table public.zz_first (n int);\ncommit;\nbegin;\ncreate table public.zz_second (n int);\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/ended the migrator's transaction/);
+    expect(r.err).not.toMatch(/Now executable by PUBLIC/);
+    expect(await applied(db)).not.toContain("9001_swap.sql");
+    expect(await tableExists(db, "zz_first")).toBe(true);
+    expect(await tableExists(db, "zz_second")).toBe(false);
+  });
+
+  test("a file with ROLLBACK is refused the same way and the files after it are not run", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_rollback.sql"), "create table public.zz_first (n int);\nrollback;\n");
+    writeFileSync(join(dir, "9002_table.sql"), "create table public.zz_plain (n int);\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9001_rollback.sql");
+    expect(r.err).toMatch(/ended the migrator's transaction/);
+    expect(await applied(db)).toHaveLength(fileCount);
+    expect(await tableExists(db, "zz_first")).toBe(false);
+    expect(await tableExists(db, "zz_plain")).toBe(false);
+  });
+});
+
+describe("nothing a file leaves to run later gets past the check unreported (review 7, R7-2)", () => {
+  const lateGrant = (fn: string, target: string): string =>
+    `create function public.${fn}() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin grant execute on function public.${target}() to public; return null; end $$;\n`;
+
+  test("a deferred constraint trigger that grants at commit is made to run before the check, and the file is rolled back", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_deferred.sql"),
+      `create table public.zz_t (n int);\n${probe("zz_deferred")}${lateGrant("zz_late", "zz_deferred")}`
+      + "create constraint trigger zz_c after insert on public.zz_t deferrable initially deferred for each row execute function public.zz_late();\n"
+      + "insert into public.zz_t values (1);\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9001_deferred.sql not applied");
+    expect(r.err).toMatch(/executable by PUBLIC/);
+    expect(r.err).toContain("public.zz_deferred()");
+    expect(await applied(db)).not.toContain("9001_deferred.sql");
+    expect(await functionExists(db, "zz_deferred")).toBe(false);
+    expect(await tableExists(db, "zz_t")).toBe(false);
+    expect(await openToEveryone(db)).toEqual([]);
+  });
+
+  test("a trigger on the migrator's own record cannot grant after the check", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_on_record.sql"),
+      `${probe("zz_recorded")}${lateGrant("zz_late", "zz_recorded")}`
+      + "create trigger zz_r after insert on public.schema_migrations for each row execute function public.zz_late();\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9001_on_record.sql not applied");
+    expect(r.err).toContain("public.zz_recorded()");
+    expect(await applied(db)).not.toContain("9001_on_record.sql");
+    expect(await functionExists(db, "zz_recorded")).toBe(false);
+    expect(await openToEveryone(db)).toEqual([]);
+  });
+
+  test("work that still reaches the commit is reported as applied and open, with a failing exit, and stops the next run", async () => {
+    const { db, dir } = await scratch();
+    // The first deferred trigger runs when the migrator makes constraints
+    // immediate. It defers them again and queues a second one, which then runs
+    // at the commit itself, after the check. Nothing can roll that back.
+    writeFileSync(join(dir, "9001_twice.sql"),
+      `create table public.zz_a (n int);\ncreate table public.zz_b (n int);\n${probe("zz_at_commit")}${lateGrant("zz_late", "zz_at_commit")}`
+      + "create function public.zz_again() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin set constraints all deferred; insert into public.zz_b values (1); return null; end $$;\n"
+      + "create constraint trigger zz_ca after insert on public.zz_a deferrable initially deferred for each row execute function public.zz_again();\n"
+      + "create constraint trigger zz_cb after insert on public.zz_b deferrable initially deferred for each row execute function public.zz_late();\n"
+      + "insert into public.zz_a values (1);\n");
+    writeFileSync(join(dir, "9002_table.sql"), "create table public.zz_plain (n int);\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toContain("9001_twice.sql IS applied and recorded");
+    expect(r.err).toMatch(/executable by PUBLIC/);
+    expect(r.err).toContain("public.zz_at_commit()");
+    expect(r.err).not.toMatch(/not applied/);
+    // The truth the message has to match.
+    expect(await applied(db)).toContain("9001_twice.sql");
+    expect(await openToEveryone(db)).toEqual(["zz_at_commit()"]);
+    // The file after it was not run, and no later run goes ahead.
+    expect(await tableExists(db, "zz_plain")).toBe(false);
+    const again = await migrate(urlFor(db, ownerRole), dir);
+    expect(again.code).toBe(1);
+    expect(again.err).toMatch(/nothing applied/);
+    expect(again.err).toContain("public.zz_at_commit()");
+    expect(await tableExists(db, "zz_plain")).toBe(false);
+  });
+
+  test("at every start, also with nothing to apply and for any role, an open function is a failing exit", async () => {
+    const { db, dir } = await scratch();
+    // Created outside the migrator by a role with no default: open to PUBLIC.
+    await query(urlFor(db), probe("zz_outside"));
+    expect(await openToEveryone(db)).toEqual(["zz_outside()"]);
+    for (const url of [urlFor(db, ownerRole), urlFor(db, otherRole)]) {
+      const r = await migrate(url, dir);
+      expect(r.code).toBe(1);
+      expect(r.out).toBe("");
+      expect(r.err).toMatch(/nothing applied/);
+      expect(r.err).toMatch(/executable by PUBLIC/);
+      expect(r.err).toContain("public.zz_outside()");
+    }
+    await query(urlFor(db), "revoke execute on function public.zz_outside() from public");
+    const clean = await migrate(urlFor(db, otherRole), dir);
+    expect([clean.code, clean.out.trim(), clean.err]).toEqual([0, `migrate: 0 applied, ${fileCount} already in place`, ""]);
+  });
+});
+
+describe("the checks do not depend on the search_path a file leaves (review 7, R7-3)", () => {
+  // An = operator for (oid, integer) that is never true, in a schema placed
+  // first. An unqualified "grantee = 0" picks it over the built-in one.
+  const hostile =
+    "create schema zz_evil;\n"
+    + "create function zz_evil.never(oid, integer) returns boolean language sql immutable set search_path = pg_catalog, pg_temp as 'select false';\n"
+    + "create operator zz_evil.= (leftarg = oid, rightarg = integer, function = zz_evil.never);\n"
+    + "set search_path = zz_evil, pg_catalog, public;\n";
+
+  test("a hostile = operator first on the search_path does not blind the outcome check", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_blind.sql"), `${hostile}${probe("zz_blind")}${grantTo("zz_blind")}`);
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9001_blind.sql not applied");
+    expect(r.err).toMatch(/executable by PUBLIC/);
+    expect(r.err).toContain("public.zz_blind()");
+    expect(await applied(db)).not.toContain("9001_blind.sql");
+    expect(await functionExists(db, "zz_blind")).toBe(false);
+    expect(await openToEveryone(db)).toEqual([]);
+  });
+
+  test("with that operator left on the session's search_path, the checks before and after later files still see straight", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_path.sql"), hostile);
+    writeFileSync(join(dir, "9002_table.sql"), "create table public.zz_plain (n int);\n");
+    writeFileSync(join(dir, "9003_open.sql"), `${probe("zz_blind")}${grantTo("zz_blind")}`);
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9003_open.sql not applied");
+    expect(r.err).toContain("public.zz_blind()");
+    const names = await applied(db);
+    // The clean file is applied: the default is still seen to be held.
+    expect(names).toContain("9001_path.sql");
+    expect(names).toContain("9002_table.sql");
+    expect(names).not.toContain("9003_open.sql");
+    expect(await tableExists(db, "zz_plain")).toBe(true);
+    expect(await functionExists(db, "zz_blind")).toBe(false);
+  });
+
+  test("a role whose search_path puts that operator first is still stopped at the start by an open function", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_path.sql"), hostile);
+    expect((await migrate(urlFor(db, ownerRole), dir)).code).toBe(0);
+    await query(urlFor(db), `alter role ${ownerRole} in database ${db} set search_path = zz_evil, pg_catalog, public`);
+    await query(urlFor(db), probe("zz_outside"));
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/nothing applied/);
+    expect(r.err).toContain("public.zz_outside()");
+  });
+});
+
+describe("what counts as a function of the system, and what is someone else's (review 7, R7-4, R7-5)", () => {
+  test("a function a superuser creates in pg_catalog is not taken for one of PostgreSQL's own", async () => {
+    // The only test that migrates as a superuser: creating in pg_catalog needs one.
+    const { db, dir } = await empty("postgres");
+    const first = await migrate(urlFor(db));
+    expect([first.code, first.out.trim(), first.err]).toEqual([0, `migrate: ${fileCount} applied, 0 already in place`, ""]);
+    writeFileSync(join(dir, "9001_system.sql"),
+      "create function pg_catalog.zz_sys() returns int language sql set search_path = pg_catalog, pg_temp as 'select 1';\ngrant execute on function pg_catalog.zz_sys() to public;\n");
+    const r = await migrate(urlFor(db), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9001_system.sql not applied");
+    expect(r.err).toMatch(/executable by PUBLIC/);
+    expect(r.err).toContain("zz_sys()");
+    expect(await applied(db)).not.toContain("9001_system.sql");
+    expect(await functionExists(db, "zz_sys")).toBe(false);
+  });
+
+  test("another session's temporary function does not stop a migration, and no other role can reach it", async () => {
+    const { db, dir } = await scratch();
+    const other = new pg.Client({ connectionString: urlFor(db) });
+    await other.connect();
+    try {
+      await other.query("create function pg_temp.zz_tmp() returns int language sql as 'select 1'");
+      const temp = (await other.query("select n.nspname as s, has_function_privilege('public', p.oid, 'execute') as open from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.proname = 'zz_tmp'")).rows[0];
+      expect(temp.open).toBe(true);
+      expect(await callableByOther(db, "1")).toBe(true);
+      expect(await callableByOther(db, `${temp.s}.zz_tmp()`)).toBe(false);
+      writeFileSync(join(dir, "9001_table.sql"), "create table public.zz_plain (n int);\n");
+      const r = await migrate(urlFor(db, ownerRole), dir);
+      expect([r.code, r.out.trim(), r.err]).toEqual([0, `migrate: 1 applied, ${fileCount} already in place`, ""]);
+    } finally {
+      await other.end();
+    }
+  });
+
+  test("a temporary function the file itself creates and opens is counted", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_temp.sql"),
+      "create function pg_temp.zz_mine() returns int language sql as 'select 1';\ngrant execute on function pg_temp.zz_mine() to public;\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9001_temp.sql not applied");
+    expect(r.err).toContain("zz_mine()");
+    expect(await applied(db)).not.toContain("9001_temp.sql");
+  });
+});
+
+describe("routines that are not plain functions, and the default between two files (review 7, R7-6)", () => {
+  test("a procedure opened to PUBLIC is rolled back", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_procedure.sql"),
+      "create procedure public.zz_proc() language sql set search_path = pg_catalog, pg_temp as 'select 1';\ngrant execute on procedure public.zz_proc() to public;\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9001_procedure.sql not applied");
+    expect(r.err).toContain("public.zz_proc()");
+    expect(await functionExists(db, "zz_proc")).toBe(false);
+  });
+
+  test("an aggregate opened to PUBLIC is rolled back", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_aggregate.sql"),
+      "create aggregate public.zz_agg(integer) (sfunc = pg_catalog.int4pl, stype = integer);\ngrant execute on function public.zz_agg(integer) to public;\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9001_aggregate.sql not applied");
+    expect(r.err).toContain("public.zz_agg(integer)");
+    expect(await functionExists(db, "zz_agg")).toBe(false);
+  });
+
+  test("the default is required before every file: lost by the first of two, the second is refused", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_lose_default.sql"), `alter default privileges for role ${ownerRole} grant execute on functions to public;\n`);
+    writeFileSync(join(dir, "9002_table.sql"), "create table public.zz_plain (n int);\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9002_table.sql not applied");
+    expect(r.err).toMatch(/no default privilege/);
+    const names = await applied(db);
+    expect(names).toContain("9001_lose_default.sql");
+    expect(names).not.toContain("9002_table.sql");
+    expect(await tableExists(db, "zz_plain")).toBe(false);
   });
 });
