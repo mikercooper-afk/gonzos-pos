@@ -387,21 +387,24 @@ describe("no file commits while a function is executable by PUBLIC (review 6, R6
   });
 
   test("migration 0006 itself is held to it: a function left open by an earlier file stops it", async () => {
-    // Every migration but 0006, then a function left open before 0006 runs.
+    // Every migration before 0006, then a function left open before 0006 runs.
+    // 0006 and the files after it are set aside and put back together: the
+    // migrator refuses a file that sorts before one already applied.
     const { db, dir } = await empty(ownerRole);
     const sixth = "0006_default_privileges.sql";
     // Kept in a directory of its own that afterAll removes, whatever happens here.
     const aside = mkdtempSync(join(tmpdir(), "gonzos-held-"));
     directories.push(aside);
-    cpSync(join(dir, sixth), join(aside, sixth));
-    rmSync(join(dir, sixth));
+    const fromSixth = readdirSync(dir).filter((f) => f.endsWith(".sql") && f >= sixth);
+    expect(fromSixth).toContain(sixth);
+    for (const f of fromSixth) { cpSync(join(dir, f), join(aside, f)); rmSync(join(dir, f)); }
     writeFileSync(join(dir, "0005a_open.sql"), probe("zz_left_open"));
-    const withoutSixth = fileCount - 1;
+    const withoutSixth = fileCount - fromSixth.length;
     const first = await migrate(urlFor(db, ownerRole), dir);
     expect([first.code, first.out.trim()]).toEqual([0, `migrate: ${withoutSixth + 1} applied, 0 already in place`]);
     expect((await applied(db)).length).toBe(withoutSixth + 1);
     expect(await openToEveryone(db)).toEqual(["zz_left_open()"]);
-    cpSync(join(aside, sixth), join(dir, sixth));
+    for (const f of fromSixth) cpSync(join(aside, f), join(dir, f));
     const r = await migrate(urlFor(db, ownerRole), dir);
     expect(r.code).toBe(1);
     expect(r.err).toContain(sixth);
