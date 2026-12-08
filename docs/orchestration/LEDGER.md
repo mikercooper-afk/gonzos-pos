@@ -213,3 +213,48 @@ One entry per run. Real identities and measured results only.
   1. Check Lightspeed access (ENVIRONMENT.md) and record the result.
   2. V2d, test first, one slice: R7-1 (after the file's SQL, require the migrator's own transaction is still open, for example a transaction-local marker set after BEGIN; report truthfully), R7-2 (`set constraints all immediate` before the check, and the same check after COMMIT and at every start, including the no-op path, with a non-zero exit), R7-3 (forced pg_catalog search_path and `operator(pg_catalog.=)` in HOLDS_DEFAULT and OPEN_TO_PUBLIC), R7-4 (oid below 16384 instead of schema names). Reproduce each of review 7's four routes as a test. Then R7-6 (procedure and aggregate; two files with the default lost between them) and R7-7. Decide R7-5 and write it in ASSUMPTIONS.md. Correct the migrator header. Mutation pass, then a new reviewer, briefed to prefix its roles and kill only its own process ids.
   3. Only then V2c (R3-5 with N3 and N4).
+
+## 2026-12-08, run 10 (fourth hourly run): review 7 findings R7-1 to R7-7
+
+- Worker: hourly scheduled session `session_01PiasTpY2VFF5nnDEo6hXBJ`. One builder. Branch `fix/review-7-migrator-transaction-and-commit`, commit `6aa4aef9a9b066369f3e5b218851d41b99398190`.
+- Lightspeed access: none. `LS_PERSONAL_TOKEN` not set; the plain request to the store returned no HTTP response (curl code 000). Fourth hourly run without access. No parity row could be verified. Nothing in this slice depended on Lightspeed behaviour.
+- Baseline before work, commit `75aac0e`: `npm ci`, `npm run typecheck` clean, `npm run migrate` 6 applied to an empty database, `node scripts/provision-app-login.mjs`, `npm test` 221 passed, 0 failed (8 files). PostgreSQL 16, Node 22.23.5.
+- Branches reviewed: `develop` and the four fix branches (review 3 to review 6). All merged; no failures or reverts. Open work was review 7's findings (backlog V2d), so nothing new was started.
+- Measured first, on a scratch database: after `set constraints all immediate`, a deferred trigger that runs `set constraints all deferred` and queues a second trigger still fires at COMMIT. So work at commit can only be detected afterwards. Another login cannot call a function in another session's temporary schema. A function a superuser creates in pg_catalog has an oid of 16384 or more; no function below 16384 is outside pg_catalog and information_schema.
+- Slice (backlog V2d). The fix was drafted, stashed, and the new tests run against the unchanged migrator first: 35 tests, 14 failed. 12 failed because the old migrator let the route through or said the wrong thing; 2 (procedure, aggregate) failed only on the schema-qualified name in the message, because the old migrator already refused them.
+  - R7-1: a transaction id is taken after BEGIN and compared after the file's SQL. A file that ends the transaction is reported as not recorded and possibly committed, with any routine now open named; exit 1.
+  - R7-2: the record is inserted, then `set constraints all immediate`, then the check, then COMMIT. The check runs again after COMMIT (reported as "IS applied and recorded", exit 1) and at every start, including with nothing to apply ("nothing applied", exit 1).
+  - R7-3: the guard queries run under `set local search_path = pg_catalog` and name every table, function, type and operator with its schema.
+  - R7-4: system functions are told apart by oid below 16384.
+  - R7-5: decided (ASSUMPTIONS.md): other sessions' temporary functions are left out; extensions are not allowed for.
+  - R7-6: tests for a procedure, an aggregate, and the default lost between two files.
+  - R7-7: child timeout 15 s, below the 20 s test timeout, and a kill is reported as a hung migrator; every test builds its own scratch database; the held file sits in a directory in the cleanup list; the 5 plus 1 expectation is written out.
+  - R6-5 in part: `public.schema_migrations` is schema-qualified.
+  - The migrator header now lists six checks and says what is not claimed.
+  - No migration added or changed. tests/migrator.db.test.ts went from 19 tests to 35.
+- Results: typecheck clean; 237 tests passed, 0 failed (8 files).
+- Mutation pass (builder) on scripts/migrate.mjs, each mutant in a copy with tests/migrator.db.test.ts, four at a time: 29 eligible, 25 killed, 4 survived, control passed. Survivors: 1 equivalent (the explicit rollback after an ended transaction is also done by the catch); 3 redundant layers (unqualified operators with the search_path still forced; the owner check not guarded; the default check not guarded). Both layers off together is killed. Two further pairs (unqualified operators with one unguarded pre-file check) were run and also survive: a real test gap, carried to V2e. No test was added for the survivors in this run.
+- Claimed, under review at the time of the commit: that the routes of R7-1 to R7-4 are closed and that the migrator's messages match what happened.
+
+## 2026-12-08, review 8 (independent): APPROVE WITH FINDINGS
+
+- Reviewer: subagent `ad39f942a38d2cfae`, launched by the run 10 session, new to the code, worked in a clone at /tmp/review8 with its own databases and roles (prefix rv8_). Reviewed commit `6aa4aef9a9b066369f3e5b218851d41b99398190` against `75aac0e`.
+- What it reported running: typecheck (clean); the full suite on its own database (237 passed, 0 failed); tests/migrator.db.test.ts 5 times in a row (35 passed each time); its own reproductions of R7-1 to R7-7 with a plain-login owner and catalog queries; 16 of its own mutants; an em dash scan (none).
+- R7-1 to R7-7 all verified fixed. The trigger that defers again still commits an open function, reported "IS applied and recorded" with exit 1, and the next run refuses: the stated residual.
+- "No route found to exit 0 with a routine open to PUBLIC at exit."
+- Test comparison with the parent: every assertion survives at equal or greater strength. Two notes: the no-op test no longer asserts that zz_late_two does not exist (there is no such file in the test any more); `expect(r.timedOut).toBe(false)` can no longer fail (R8-6).
+- New findings, all low: R8-1 the record insert is not verified (a rule or BEFORE trigger on schema_migrations gives "1 applied", exit 0, no row); R8-2 a file that commits and then errors is reported only as the error; R8-3 "NOT recorded" is untrue if the file inserted its own row before its COMMIT; R8-4 design limit: a trigger left by a file can grant on a later write by another role; R8-5 the no-op needs CREATE on the schema (known).
+- Reviewer mutants: 16 eligible, 15 killed, 1 survived (unqualified operators; redundant with the forced search_path).
+- Not checked by the reviewer: PREPARE TRANSACTION (max_prepared_transactions is 0), event triggers, DISCARD, set session authorization, extensions, concurrent sessions, COPY.
+- The reviewer dropped its databases and roles. It saw 329 zz_migrator databases and 114 zz roles in the cluster, not its own. They were the builder's, left by the parallel mutant runs; cause not established (R8-6). The builder dropped them after the review.
+
+## 2026-12-08, run 10 close
+
+- Merged `fix/review-7-migrator-transaction-and-commit` into `develop` after review 8. The merged code is the reviewed commit; only records were added after it. Review 8's findings are NOT fixed in this run, so there is no unreviewed fix in `develop`. Pushed both.
+- Correction to this run's claim: the routes of R7-1 to R7-4 are closed as far as review 8 could find, but "the messages match what happened" is not true in three cases (R8-1 to R8-3). The migrator header does not yet state the R8-4 limit.
+- Parity rows changed: none. 0 rows verified against Lightspeed; this run had no Lightspeed access.
+- Playbook: rule 18 added (every word a guard prints about the outcome is read back from the database first).
+- Next run should do first, in this order:
+  1. Check Lightspeed access (ENVIRONMENT.md) and record the result.
+  2. V2e, test first, one small slice: R8-1 (rowCount 1 or read the row back before COMMIT), R8-2 (transaction id compared in the catch path), R8-3 (read public.schema_migrations before wording "not recorded"), R8-4 (header), R8-6 (dead assertion; find why scratch databases stay behind when four copies of the migrator tests run at once; explicit afterAll timeout), and tests for the two surviving mutant pairs. Mutation pass one copy at a time or with a count of `zz_` databases afterwards. New reviewer.
+  3. Only then V2c (R3-5 with N3 and N4). The migrator has now had five fix rounds; after V2e, if the next review finds only low findings again, record them and move to V2c rather than a sixth round first.

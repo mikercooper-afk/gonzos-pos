@@ -23,3 +23,5 @@ Choices made without asking Mike. Newest at the bottom. Each has a date, the cho
 | 2026-12-08 | Each return rounds to cents on its own; cumulative refunds are not forced to equal the original payment | Lightspeed records and pays each return sale rounded on its own |
 | 2026-12-08 | A sale can be voided only while it has no payments | Lightspeed voided sales carried no lines or payments |
 | 2026-12-08 | A line's unit price plus discount must equal the product's price; manual price overrides are not allowed yet | Lightspeed has a price_set flag; override rules arrive with their own slice |
+| 2026-12-08 | The migrator's PUBLIC check leaves out temporary functions of other live sessions and counts those of its own session | R7-5. Measured in run 10: another login cannot call a function in another session's temporary schema (permission denied for the schema), and it ends with that session. Not a Lightspeed question |
+| 2026-12-08 | No extension is allowed for: an extension whose functions PUBLIC may execute stops every migration until they are revoked | R7-5. No extension is in use. An allow list is added, with review, in the slice that first needs an extension |

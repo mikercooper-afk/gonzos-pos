@@ -428,7 +428,7 @@
     "severity": "low",
     "summary": "The owner check is skipped whenever public.sale does not exist; the migrator's own table and the migrations use unqualified names, so a role search_path can move the whole schema elsewhere (predates run 8)",
     "found": "2026-12-08 review 6",
-    "status": "OPEN",
+    "status": "OPEN in part: public.schema_migrations is schema-qualified and the guard queries run under a forced search_path since run 10 (reviewed by review 8); the session search_path for the files themselves is not pinned",
     "evidence": ""
   },
   {
@@ -444,7 +444,7 @@
     "severity": "medium",
     "summary": "A migration file that contains COMMIT ends the migrator transaction: the outcome check then runs outside it, the rollback does nothing, a PUBLIC-executable function stays committed and the message says \"not applied\"",
     "found": "2026-12-08 review 7",
-    "status": "OPEN: after the file, require that the transaction the migrator opened is still open (transaction id or a transaction-local marker); refuse files that end it and say so truthfully",
+    "status": "verified fixed by review 8 (COMMIT, commit and begin, COMMIT AND CHAIN, rollback and begin all refused and reported); leftovers in R8-2 and R8-3",
     "evidence": ""
   },
   {
@@ -452,7 +452,7 @@
     "severity": "medium",
     "summary": "A deferred constraint trigger in a file can grant EXECUTE to PUBLIC at commit, after the outcome check: exit 0, file recorded, function open; only a later unapplied file would report it",
     "found": "2026-12-08 review 7",
-    "status": "OPEN: set constraints all immediate before the check; check again after COMMIT and at every migrator start, including the no-op path",
+    "status": "verified fixed by review 8 as claimed: a deferred grant is rolled back; a trigger that defers again still reaches the commit and is then reported as applied and open with exit 1, and every later run refuses. That residual is by design and stated in the migrator header",
     "evidence": ""
   },
   {
@@ -460,7 +460,7 @@
     "severity": "medium",
     "summary": "The check queries use unqualified operators: a file that leaves a search_path with a hostile = operator blinds the outcome check (exit 0, function open). Reviewer rated low to medium",
     "found": "2026-12-08 review 7",
-    "status": "OPEN: force a pg_catalog-only search_path for the check queries and write operator(pg_catalog.=)",
+    "status": "verified fixed by review 8: hostile = and >= operators on the session and role search_path did not blind checks 0 or 4",
     "evidence": ""
   },
   {
@@ -468,7 +468,7 @@
     "severity": "low",
     "summary": "The outcome check excludes pg_catalog and information_schema by name, so a superuser migrator can commit a PUBLIC-executable function created in pg_catalog",
     "found": "2026-12-08 review 7",
-    "status": "OPEN: exclude system functions by oid (below 16384), not by schema name",
+    "status": "verified fixed by review 8",
     "evidence": ""
   },
   {
@@ -476,7 +476,7 @@
     "severity": "low",
     "summary": "The outcome check has no notion of objects that are not the migrations' own: an installed extension, or a temporary function in another live session of a role with no default, makes every file fail until it is gone. The application login cannot cause either (verified: no temp, no create)",
     "found": "2026-12-08 review 7",
-    "status": "OPEN: decide and document; exclude other backends' temporary schemas, and extension members only by an explicit allow list",
+    "status": "verified fixed by review 8 for temporary functions of other sessions (left out; own session counted). Extensions: decided in ASSUMPTIONS.md, none allowed for, not tested",
     "evidence": ""
   },
   {
@@ -484,7 +484,7 @@
     "severity": "low",
     "summary": "Two real reviewer mutants of the migrator survive: outcome check limited to prokind f (procedures and aggregates untested, though caught by hand), and the default check made only before the first applied file. No tests yet for R7-1 to R7-3",
     "found": "2026-12-08 review 7",
-    "status": "OPEN",
+    "status": "verified fixed by review 8: procedure by hand, mutants on these paths killed",
     "evidence": ""
   },
   {
@@ -492,7 +492,55 @@
     "severity": "low",
     "summary": "tests/migrator.db.test.ts: child timeout (30 s) is longer than the vitest test timeout (20 s), so timedOut can never be what reports a hang; one temp file sits outside the cleanup list; one expectation passes because 5 files plus 1 equals 6; the first block's tests depend on each other in order",
     "found": "2026-12-08 review 7",
-    "status": "OPEN",
+    "status": "verified fixed by review 8; one assertion (timedOut false) is now dead, see R8-6",
+    "evidence": ""
+  },
+  {
+    "id": "R8-1",
+    "severity": "low",
+    "summary": "The migrator does not verify that its record was stored: a file that adds a rule (do instead nothing) or a BEFORE INSERT trigger returning null on public.schema_migrations exits 0 as \"1 applied\" with no row; the next run re-executes the file",
+    "found": "2026-12-08 review 8",
+    "status": "OPEN: require rowCount 1 or read the row back before COMMIT",
+    "evidence": ""
+  },
+  {
+    "id": "R8-2",
+    "severity": "low",
+    "summary": "A file that commits and then raises an error skips the ended-transaction report: exit 1 with only the SQL error, the committed function stays open and unreported until the next start",
+    "found": "2026-12-08 review 8",
+    "status": "OPEN: compare the transaction id in the catch path too and report the ended transaction and open routines",
+    "evidence": ""
+  },
+  {
+    "id": "R8-3",
+    "severity": "low",
+    "summary": "\"NOT recorded as applied\" can be untrue: a file that inserts its own row into public.schema_migrations and commits is reported as not recorded while the row is there",
+    "found": "2026-12-08 review 8",
+    "status": "OPEN: read the table before wording the message",
+    "evidence": ""
+  },
+  {
+    "id": "R8-4",
+    "severity": "low",
+    "summary": "Design limit: a file can leave a SECURITY DEFINER trigger on any table that grants EXECUTE to PUBLIC on a later write by another role. Exit 0, nothing open at exit; only the next migrator start reports it",
+    "found": "2026-12-08 review 8",
+    "status": "OPEN: no migrator check can see this; add it to the header under what is not claimed, and consider a periodic check outside the migrator",
+    "evidence": ""
+  },
+  {
+    "id": "R8-5",
+    "severity": "low",
+    "summary": "Already known (run 9 learning, V3): the no-op run needs CREATE on schema public because of create table if not exists",
+    "found": "2026-12-08 review 8",
+    "status": "OPEN, with R6-5 in V3",
+    "evidence": ""
+  },
+  {
+    "id": "R8-6",
+    "severity": "low",
+    "summary": "Test hygiene: expect(r.timedOut).toBe(false) can no longer fail since migrate() rejects on a kill; and after run 10 the scratch cluster held 329 zz_migrator databases and 114 zz roles with no live connections, seen by review 8 after the builder ran 32 mutants four at a time. Cause not established (suspected: afterAll exceeding the hook timeout under load, since the run 10 tests create about 35 databases per run)",
+    "found": "2026-12-08 review 8",
+    "status": "OPEN: establish the cause; give afterAll an explicit timeout and fewer databases per run",
     "evidence": ""
   }
 ]

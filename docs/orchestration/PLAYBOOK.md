@@ -18,6 +18,7 @@ How each run works. Every run changes one rule here and cites its evidence. Remo
 15. A security claim goes in the ledger as 'claimed, under review' until an independent reviewer has attacked it as the application login.
 16. After any grant, revoke or default privilege statement, a test reads the result back from the catalog (pg_default_acl, proacl, has_*_privilege) and tries the forbidden thing with a new object. A privilege statement that runs without error proves nothing.
 17. A guard checks the property that matters, not a stand-in for it. Where the outcome can be read back after the action (no function executable by PUBLIC, no row changed), assert the outcome inside the same transaction as well as the precondition. Then ask what can still run after the check or end the transaction before it (a COMMIT in the checked input, deferred triggers), and run the guard's own queries under a forced pg_catalog search_path with qualified operators.
+18. When a guard reports what happened (applied, not applied, recorded, rolled back), each of those words is a claim: read it back from the database before printing it, on the error path as well as the normal one, and test the message against the state.
 11. Tests connect as the application login. The owner connection is for seeding and for proving that triggers bind the owner too.
 
 ## Change log
@@ -33,3 +34,4 @@ How each run works. Every run changes one rule here and cites its evidence. Remo
 | 2026-12-08 | 16 | Added | Review 4 finding N1: a revoke in migration 0005 ran cleanly, stored nothing, and 174 tests passed |
 | 2026-12-08 | 17 | Added | Review 6 finding 1: the migrator checked who owns public.sale; after `reassign owned` the new owner passed the check and created a function PUBLIC could execute |
 | 2026-12-08 | 17 | Changed | Review 7 findings 1 to 3: the in-transaction outcome check of run 9 was passed by a file containing COMMIT, by a deferred constraint trigger granting at commit, and by a hostile `=` operator on the search_path |
+| 2026-12-08 | 18 | Added | Review 8 findings 1 to 3: "1 applied" with no record row (a rule on schema_migrations), "NOT recorded" with the row present, and a commit followed by an error reported only as the error |
