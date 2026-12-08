@@ -1,4 +1,4 @@
-// The migrator's guards (reviews 5, 6, 7 and 8, 8 December 2026).
+// The migrator's guards (reviews 5, 6, 7, 8 and 9, 8 December 2026).
 //
 // The default that keeps new functions from PUBLIC (migration 0006) is stored
 // per database for the role that ran it. Review 5 (F2): a file run by another
@@ -926,5 +926,305 @@ describe("the checks before a file do not depend on the role's search_path eithe
     expect(r.err).toMatch(/no default privilege/);
     expect(await applied(db)).not.toContain("9001_probe.sql");
     expect(await functionExists(db, "zz_borrowed")).toBe(false);
+  });
+});
+
+// Review 9 (R9-1): reading the record back from the session that wrote it
+// proves only what that session sees. Row level security, or a view in place
+// of the table, can show the record to the migrator and to nobody else, and
+// the next run then tries to apply the file again. So the migrator checks that
+// public.schema_migrations is the plain table it takes it for: at every start,
+// before each file, inside the file's transaction and after the commit. Each
+// test below also reads the state from a second connection as the owning
+// role, which is the role the next run would use (playbook rule 18).
+const asOwner = async (db: string, sql: string): Promise<Record<string, unknown>[]> => (await query(urlFor(db, ownerRole), sql)).rows;
+const appliedAsOwner = async (db: string): Promise<string[]> =>
+  (await asOwner(db, "select name from public.schema_migrations order by 1")).map((r) => r.name as string);
+// What the record table is, read from the catalog by a superuser.
+const recordTable = async (db: string): Promise<Record<string, unknown>> =>
+  (await query(urlFor(db), `
+    select c.relkind::text as kind, c.relpersistence::text as persistence, c.relowner::regrole::text as owner, c.relrowsecurity as rls,
+      (select count(*) from pg_rewrite w where w.ev_class = c.oid)::int as rules,
+      (select count(*) from pg_trigger t where t.tgrelid = c.oid)::int as triggers,
+      (select pg_get_constraintdef(k.oid) from pg_constraint k where k.conrelid = c.oid and k.contype = 'p') as key
+    from pg_class c where c.oid = to_regclass('public.schema_migrations')`)).rows[0];
+const PLAIN = { kind: "r", persistence: "p", rls: false, rules: 0, triggers: 0, key: "PRIMARY KEY (name)" };
+const NOT_PLAIN = /public\.schema_migrations is not the plain table the migrator keeps its records in/;
+
+describe("a record only the migrator's session can see is not a record (review 9, R9-1)", () => {
+  // The file is refused and rolled back; afterwards the database is as it was
+  // and the next run has nothing to apply.
+  const refused = async (db: string, dir: string, file: string, why: RegExp): Promise<void> => {
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toContain(`${file} not applied`);
+    expect(r.err).toMatch(NOT_PLAIN);
+    expect(r.err).toMatch(why);
+    expect(r.err).not.toMatch(/IS applied/);
+    // The truth the message has to match, as the next run would read it.
+    expect(await appliedAsOwner(db)).toHaveLength(fileCount);
+    expect(await appliedAsOwner(db)).not.toContain(file);
+    expect(await applied(db)).toHaveLength(fileCount);
+    expect(await tableExists(db, "zz_plain")).toBe(false);
+    expect(await recordTable(db)).toEqual({ ...PLAIN, owner: ownerRole });
+    rmSync(join(dir, file));
+    const again = await migrate(urlFor(db, ownerRole), dir);
+    expect([again.code, again.out.trim(), again.err]).toEqual([0, `migrate: 0 applied, ${fileCount} already in place`, ""]);
+  };
+
+  test("review 9 file (a): forced row level security with a policy tied to the backend pid", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_rls.sql"),
+      "create table public.zz_plain (n int);\n"
+      + "alter table public.schema_migrations enable row level security;\n"
+      + "alter table public.schema_migrations force row level security;\n"
+      + "do $$ begin execute pg_catalog.format('create policy zz_mine on public.schema_migrations using (name not like ''9%%'' or pg_backend_pid() = %s) with check (true)', pg_backend_pid()); end $$;\n");
+    await refused(db, dir, "9001_rls.sql", /row level security/);
+  });
+
+  test("review 9 file (b): a view with an INSTEAD OF trigger in place of the table, staging rows per backend", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_view.sql"),
+      "create table public.zz_plain (n int);\n"
+      + "alter table public.schema_migrations rename to zz_real;\n"
+      + "create table public.zz_staged (name text, checksum text, pid int);\n"
+      + "create view public.schema_migrations as select name, checksum, applied_at from public.zz_real union all select name, checksum, now() from public.zz_staged where pid = pg_backend_pid();\n"
+      + "create function public.zz_stage() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin insert into public.zz_staged values (new.name, new.checksum, pg_backend_pid()); return new; end $$;\n"
+      + "create trigger zz_s instead of insert on public.schema_migrations for each row execute function public.zz_stage();\n");
+    await refused(db, dir, "9001_view.sql", /not an ordinary table/);
+    expect(await tableExists(db, "zz_real")).toBe(false);
+    expect(await functionExists(db, "zz_stage")).toBe(false);
+  });
+
+  test("row level security that is on but not forced is refused too: the owner is not the only reader", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_rls_on.sql"), "create table public.zz_plain (n int);\nalter table public.schema_migrations enable row level security;\n");
+    await refused(db, dir, "9001_rls_on.sql", /row level security/);
+  });
+
+  test("a trigger on the record table that does nothing is still refused", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_trigger.sql"),
+      "create table public.zz_plain (n int);\n"
+      + "create function public.zz_noop() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin return null; end $$;\n"
+      + "create trigger zz_n after insert on public.schema_migrations for each statement execute function public.zz_noop();\n");
+    await refused(db, dir, "9001_trigger.sql", /1 trigger/);
+  });
+
+  test("a rule on the record table that does nothing is still refused", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_rule.sql"),
+      "create table public.zz_plain (n int);\ncreate rule zz_also as on insert to public.schema_migrations do also nothing;\n");
+    await refused(db, dir, "9001_rule.sql", /1 rule/);
+  });
+
+  test.each([
+    ["no primary key", ""],
+    ["a primary key on name and checksum", "alter table public.schema_migrations add primary key (name, checksum);\n"],
+    ["a primary key on checksum", "alter table public.schema_migrations add primary key (checksum);\n"],
+    ["a unique index on name that is not a primary key", "create unique index zz_name on public.schema_migrations (name);\n"],
+  ])("the primary key on name is part of what the table is: %s is refused", async (_label, add) => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_key.sql"),
+      `create table public.zz_plain (n int);\nalter table public.schema_migrations drop constraint schema_migrations_pkey;\n${add}`);
+    await refused(db, dir, "9001_key.sql", /name is not its primary key/);
+  });
+
+  test("another plain table put in its place, with the same rows and the same key, is not the table the migrator started with", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_swap.sql"),
+      "create table public.zz_plain (n int);\n"
+      + "alter table public.schema_migrations rename to zz_old;\n"
+      + "create table public.schema_migrations (name text constraint zz_pk primary key, checksum text not null, applied_at timestamptz not null default now());\n"
+      + "insert into public.schema_migrations select * from public.zz_old;\n");
+    await refused(db, dir, "9001_swap.sql", /not the table the migrator started with/);
+    expect(await tableExists(db, "zz_old")).toBe(false);
+  });
+
+  test("the record table given to another role is refused: its new owner could hide rows later", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_owner.sql"),
+      `create table public.zz_plain (n int);\nalter table public.schema_migrations owner to ${otherRole};\n`);
+    await refused(db, dir, "9001_owner.sql", new RegExp(`owned by ${otherRole}, not by ${ownerRole}`));
+  });
+
+  test("an unlogged record table is refused: it is emptied by a crash", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_unlogged.sql"), "create table public.zz_plain (n int);\nalter table public.schema_migrations set unlogged;\n");
+    await refused(db, dir, "9001_unlogged.sql", /not a permanent table/);
+  });
+
+  test("an honest file after all that still applies, and the second connection reads its record", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_table.sql"), "create table public.zz_plain (n int);\n");
+    writeFileSync(join(dir, "9002_table.sql"), "create table public.zz_second (n int);\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect([r.code, r.out.trim(), r.err]).toEqual([0, `migrate: 2 applied, ${fileCount} already in place`, ""]);
+    expect((await appliedAsOwner(db)).slice(-2)).toEqual(["9001_table.sql", "9002_table.sql"]);
+    expect(await recordTable(db)).toEqual({ ...PLAIN, owner: ownerRole });
+  });
+});
+
+describe("the record table is checked at every start and before each file (review 9, R9-1)", () => {
+  test("row level security switched on by hand: nothing is applied, even with nothing to apply", async () => {
+    const { db, dir } = await scratch();
+    await query(urlFor(db), "alter table public.schema_migrations enable row level security");
+    const idle = await migrate(urlFor(db, ownerRole), dir);
+    expect(idle.code).toBe(1);
+    expect(idle.out).toBe("");
+    expect(idle.err).toMatch(/nothing applied/);
+    expect(idle.err).toMatch(NOT_PLAIN);
+    expect(idle.err).toMatch(/row level security/);
+    writeFileSync(join(dir, "9001_table.sql"), "create table public.zz_plain (n int);\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/nothing applied/);
+    expect(await tableExists(db, "zz_plain")).toBe(false);
+    expect(await appliedAsOwner(db)).toHaveLength(fileCount);
+  });
+
+  test("a view in its place by hand: the list of applied files is not read from it", async () => {
+    const { db, dir } = await scratch();
+    await query(urlFor(db), "alter table public.schema_migrations rename to zz_real");
+    await query(urlFor(db), "create view public.schema_migrations as select * from public.zz_real");
+    await query(urlFor(db), `alter view public.schema_migrations owner to ${ownerRole}`);
+    writeFileSync(join(dir, "9001_table.sql"), "create table public.zz_plain (n int);\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toMatch(/nothing applied/);
+    expect(r.err).toMatch(/not an ordinary table/);
+    expect(await tableExists(db, "zz_plain")).toBe(false);
+  });
+
+  test("row level security switched on at the commit itself: reported, the second file is not run, and later runs stop at the start", async () => {
+    // As in the R7-2 test: the first deferred trigger runs when the migrator
+    // makes constraints immediate, defers again and queues a second one, which
+    // alters the record table at the commit, after every check inside the
+    // transaction.
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_late.sql"),
+      "create table public.zz_a (n int);\ncreate table public.zz_b (n int);\n"
+      + "create function public.zz_again() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin set constraints all deferred; insert into public.zz_b values (1); return null; end $$;\n"
+      + "create function public.zz_hide() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin alter table public.schema_migrations enable row level security; return null; end $$;\n"
+      + "create constraint trigger zz_ca after insert on public.zz_a deferrable initially deferred for each row execute function public.zz_again();\n"
+      + "create constraint trigger zz_cb after insert on public.zz_b deferrable initially deferred for each row execute function public.zz_hide();\n"
+      + "insert into public.zz_a values (1);\n");
+    writeFileSync(join(dir, "9002_table.sql"), "create table public.zz_second (n int);\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toContain("9001_late.sql IS applied and recorded");
+    expect(r.err).toMatch(/public\.schema_migrations is no longer the plain table the migrator keeps its records in/);
+    expect(r.err).toMatch(/Inspect the database before migrating again/);
+    expect(r.err).toMatch(/row level security/);
+    expect(r.err).toMatch(/deferred to the commit/);
+    expect(r.err).not.toMatch(/not applied/);
+    // The truth the message has to match.
+    expect(await tableExists(db, "zz_a")).toBe(true);
+    expect(await tableExists(db, "zz_second")).toBe(false);
+    expect((await recordTable(db)).rls).toBe(true);
+    expect(await applied(db)).toContain("9001_late.sql");
+    // Every later run stops at the start until a person has looked.
+    const again = await migrate(urlFor(db, ownerRole), dir);
+    expect(again.code).toBe(1);
+    expect(again.err).toMatch(/nothing applied/);
+    expect(again.err).toMatch(/row level security/);
+    expect(await tableExists(db, "zz_second")).toBe(false);
+  });
+
+  // Work deferred to the commit, as above, that changes the record table in
+  // other ways. Found by this run's mutants: nothing failed when the checks
+  // after the commit did not compare the table or its owner.
+  const atCommit = (body: string): string =>
+    "create table public.zz_a (n int);\ncreate table public.zz_b (n int);\n"
+    + "create function public.zz_again() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin set constraints all deferred; insert into public.zz_b values (1); return null; end $$;\n"
+    + `create function public.zz_change() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin ${body} return null; end $$;\n`
+    + "create constraint trigger zz_ca after insert on public.zz_a deferrable initially deferred for each row execute function public.zz_again();\n"
+    + "create constraint trigger zz_cb after insert on public.zz_b deferrable initially deferred for each row execute function public.zz_change();\n"
+    + "insert into public.zz_a values (1);\n";
+
+  test("another table put in its place at the commit, with the same rows: applied and recorded, and reported as not the same table", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_swap.sql"), atCommit(
+      "alter table public.schema_migrations rename to zz_old; "
+      + "create table public.schema_migrations (name text constraint zz_pk primary key, checksum text not null, applied_at timestamptz not null default now()); "
+      + "insert into public.schema_migrations select * from public.zz_old;"));
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toContain("9001_swap.sql IS applied and recorded, and public.schema_migrations is no longer the plain table");
+    expect(r.err).toMatch(/\(it is not the table the migrator started with\)/);
+    // The truth the message has to match.
+    expect(await tableExists(db, "zz_old")).toBe(true);
+    expect(await appliedAsOwner(db)).toContain("9001_swap.sql");
+    expect(await recordTable(db)).toEqual({ ...PLAIN, owner: ownerRole });
+  });
+
+  test("the record table given to another role at the commit is reported", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_give.sql"), atCommit(`alter table public.schema_migrations owner to ${otherRole};`));
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9001_give.sql IS applied and recorded, and public.schema_migrations is no longer the plain table");
+    expect(r.err).toContain(`(it is owned by ${otherRole}, not by ${ownerRole})`);
+    expect((await recordTable(db)).owner).toBe(otherRole);
+    expect(await appliedAsOwner(db)).toContain("9001_give.sql");
+  });
+
+  test("the record table dropped at the commit: still reported as applied, with a record that cannot be read", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_drop.sql"), atCommit("drop table public.schema_migrations;"));
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toContain("9001_drop.sql IS applied, but its record cannot be read from public.schema_migrations");
+    expect(r.err).toMatch(/\(it does not exist\)/);
+    expect(r.err).not.toMatch(/and recorded/);
+    expect(r.err).toMatch(/Inspect the database before migrating again/);
+    // The truth the message has to match.
+    expect(await tableExists(db, "zz_a")).toBe(true);
+    expect(await tableExists(db, "schema_migrations")).toBe(false);
+  });
+
+  test("the record table owned by another role before the run: the file is refused before it is run", async () => {
+    const { db, dir } = await scratch();
+    await query(urlFor(db), `alter table public.schema_migrations owner to ${otherRole}`);
+    // A file that would fail if it ran: the refusal has to come first.
+    writeFileSync(join(dir, "9001_never.sql"), "select 1/0;\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9001_never.sql not applied");
+    expect(r.err).toContain(`owned by ${otherRole}, not by ${ownerRole}`);
+    expect(r.err).not.toMatch(/division by zero/);
+  });
+});
+
+describe("after the commit, a changed record is told from a missing one (review 9, R9-2)", () => {
+  test("a record given another checksum at the commit: reported as changed, and the next run refuses the file", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_rerecord.sql"),
+      "create table public.zz_a (n int);\ncreate table public.zz_b (n int);\n"
+      + "create function public.zz_again() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin set constraints all deferred; insert into public.zz_b values (1); return null; end $$;\n"
+      + "create function public.zz_rerecord() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin update public.schema_migrations set checksum = 'changed at the commit' where name = '9001_rerecord.sql'; return null; end $$;\n"
+      + "create constraint trigger zz_ca after insert on public.zz_a deferrable initially deferred for each row execute function public.zz_again();\n"
+      + "create constraint trigger zz_cb after insert on public.zz_b deferrable initially deferred for each row execute function public.zz_rerecord();\n"
+      + "insert into public.zz_a values (1);\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toContain("9001_rerecord.sql IS applied");
+    expect(r.err).toMatch(/another checksum/);
+    expect(r.err).toMatch(/the next run will refuse the file as changed/);
+    expect(r.err).not.toMatch(/IS applied and recorded/);
+    expect(r.err).not.toMatch(/record is NOT in public\.schema_migrations/);
+    expect(r.err).not.toMatch(/apply the file again/);
+    // The truth the message has to match, read as the next run would.
+    expect(await asOwner(db, "select checksum from public.schema_migrations where name = '9001_rerecord.sql'")).toEqual([{ checksum: "changed at the commit" }]);
+    expect(await tableExists(db, "zz_a")).toBe(true);
+    const again = await migrate(urlFor(db, ownerRole), dir);
+    expect(again.code).toBe(1);
+    expect(again.err).toMatch(/9001_rerecord\.sql changed after it was applied/);
   });
 });
