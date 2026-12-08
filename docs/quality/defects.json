@@ -356,8 +356,8 @@
     "severity": "low",
     "summary": "Nothing checks that later migrations run as the role that owns the tables; a function created by another role is executable by PUBLIC",
     "found": "2026-12-08 review 5",
-    "status": "OPEN",
-    "evidence": ""
+    "status": "partly fixed in run 8, see R6-1: the migrator refuses a file unless the connected role owns public.sale, but review 6 showed ownership is not the property that matters",
+    "evidence": "scripts/migrate.mjs; tests/migrator.db.test.ts"
   },
   {
     "id": "F3",
@@ -372,8 +372,8 @@
     "severity": "low",
     "summary": "Seven surviving reviewer mutants in 0006: insert as VOIDED, with invoice number, with sale date; delete of a line from an open sale (two); security definer added to either replaced function",
     "found": "2026-12-08 review 5",
-    "status": "OPEN",
-    "evidence": ""
+    "status": "verified fixed by review 6: all seven killed",
+    "evidence": "tests/review5.db.test.ts"
   },
   {
     "id": "F5",
@@ -388,6 +388,54 @@
     "severity": "low",
     "summary": "Comment in tests/database_boundary.db.test.ts says four mutants, there are five",
     "found": "2026-12-08 review 5",
+    "status": "verified fixed by review 6",
+    "evidence": "tests/database_boundary.db.test.ts"
+  },
+  {
+    "id": "R6-1",
+    "severity": "medium",
+    "summary": "After an ownership transfer (reassign owned, or alter table public.sale owner) the migrator applies files as the new owner, who has no default privilege entry, and the new functions are executable by PUBLIC. The owner check is a stand-in for the real property",
+    "found": "2026-12-08 review 6",
+    "status": "OPEN: check the pg_default_acl entry of the current role, or assert inside each file's transaction that no function in public is executable by PUBLIC",
+    "evidence": ""
+  },
+  {
+    "id": "R6-2",
+    "severity": "low",
+    "summary": "A migration file that does set role, creates a function and resets role leaves a PUBLIC-executable function and the migrator reports success",
+    "found": "2026-12-08 review 6",
+    "status": "OPEN: the per-file assertion of R6-1 would catch it",
+    "evidence": ""
+  },
+  {
+    "id": "R6-3",
+    "severity": "low",
+    "summary": "Two real mutants of the migrator check survive: to_regclass('sale') without the schema, and session_user in place of current_user",
+    "found": "2026-12-08 review 6",
+    "status": "OPEN",
+    "evidence": ""
+  },
+  {
+    "id": "R6-4",
+    "severity": "low",
+    "summary": "tests/migrator.db.test.ts needs a superuser (its header says less), creates a superuser login in the cluster, leaks it with its database and temp directory if the run is killed hard, and sets no timeout on the child process",
+    "found": "2026-12-08 review 6",
+    "status": "OPEN",
+    "evidence": ""
+  },
+  {
+    "id": "R6-5",
+    "severity": "low",
+    "summary": "The owner check is skipped whenever public.sale does not exist; the migrator's own table and the migrations use unqualified names, so a role search_path can move the whole schema elsewhere (predates run 8)",
+    "found": "2026-12-08 review 6",
+    "status": "OPEN",
+    "evidence": ""
+  },
+  {
+    "id": "R6-6",
+    "severity": "low",
+    "summary": "With MIGRATIONS_DIR set, the missing-file error still says db/migrations",
+    "found": "2026-12-08 review 6",
     "status": "OPEN",
     "evidence": ""
   }
