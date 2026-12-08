@@ -172,3 +172,44 @@ One entry per run. Real identities and measured results only.
   1. Check Lightspeed access (ENVIRONMENT.md) and record the result.
   2. V2b: fix R6-1 and R6-2 test first. In scripts/migrate.mjs, inside each file's transaction after the file's SQL, refuse to commit if any function in public is executable by PUBLIC; before the file, require the current role's pg_default_acl entry (namespace 0, functions, no PUBLIC execute) once public.sale exists. Reproduce both of review 6's cases as tests (reassign owned to a role with no default; `set role` inside a file). Add tests that kill the two R6-3 mutants. Fix R6-4 (no superuser login left behind, child timeout, honest header) and R6-6. Mutation pass, then a new reviewer, briefed to kill only its own process ids.
   3. Only then V2c (R3-5 with N3 and N4).
+
+## 2026-12-08, run 9 (third hourly run): review 6 findings R6-1, R6-2, R6-3, R6-4, R6-6
+
+- Worker: hourly scheduled session `session_01PiasTqXLqj9YnQ1Gou1Ggx`. One builder. Branch `fix/review-6-migrator-asserts-outcome`, commit `6fef3a669468c5e3101d7163c2e5e32e5440d99e`.
+- Lightspeed access: none. `LS_PERSONAL_TOKEN` not set; the plain request to the store returned no HTTP response (curl code 000). Third hourly run without access. No parity row could be verified. Nothing in this slice depended on Lightspeed behaviour, so no reference note was added.
+- Baseline before work, commit `7d4ff24`: `npm ci`, `npm run typecheck` clean, `npm run migrate` 6 applied to an empty database, `node scripts/provision-app-login.mjs`, `npm test` 206 passed, 0 failed (8 files). PostgreSQL 16, Node 22.23.5.
+- Branches reviewed: `develop`, `fix/review-3-database-boundary`, `fix/review-4-default-privileges`, `fix/review-5-tests-and-migrator-owner`. All three fix branches are merged; no failures or reverts. Open work was review 6's findings (backlog V2b), so nothing new was started.
+- Measured first: applying the migrations one file at a time to fresh databases, the count of functions executable by PUBLIC is 1, 3, 6, 8, 0, 0 after files 0001 to 0006, and the pg_default_acl entry appears with 0006. So the new checks start at migration 0006, named in the script.
+- Slice (backlog V2b), tests written first:
+  - R6-1: once 0006_default_privileges.sql is applied, scripts/migrate.mjs requires before every file that the current role has a pg_default_acl entry for functions, global, without EXECUTE for PUBLIC.
+  - R6-2: from 0006 on, inside each file's transaction after its SQL, the migrator rolls the file back if any function outside pg_catalog and information_schema is executable by PUBLIC, and names the functions.
+  - R6-3: tests for the lookup of `public.sale` (a decoy sale table first on the search_path) and for current_user (a member that has taken the owning role is accepted; the owner's login acting as another role is refused).
+  - R6-4: the migrator test creates plain logins only (a test reads the role attributes back), uses the admin connection as the superuser that does not own the tables, gives the child process a 30 second timeout, and its header says what it needs and what a hard kill leaves.
+  - R6-6: the missing-file message names the directory that was read.
+  - tests/migrator.db.test.ts went from 4 tests to 19. Against the unchanged migrator 9 of the new tests failed for the intended reason; 1 failed from a fault in the test (it revoked CREATE from the no-op role, and the migrator's `create table if not exists` needs it), corrected by removing the revoke. The four tests of the parent commit are all still there with the same or stronger assertions (confirmed by review 7).
+  - No migration added or changed.
+- Results: typecheck clean; 221 tests passed, 0 failed (8 files); the full suite was run four times.
+- Mutation pass (builder) on scripts/migrate.mjs, each mutant in a copy of the repo with tests/migrator.db.test.ts: 22 eligible, 21 killed first time, 1 survived (a pg_default_acl entry that still grants PUBLIC was accepted; the test meant for it deleted the entry instead of leaving one). Test added; 22 of 22 killed on the re-run, control passed.
+- Claimed, under review at the time of the commit: that no file can commit while a function is executable by PUBLIC. Review 7 broke the general claim. See below.
+
+## 2026-12-08, review 7 (independent): APPROVE WITH FINDINGS
+
+- Reviewer: subagent `ae6cd2aac6834f033`, launched by the run 9 session, new to the code, worked in a clone at /tmp/review7 with its own databases and roles (prefix rv7_). Reviewed commit `6fef3a669468c5e3101d7163c2e5e32e5440d99e` against `7d4ff24`.
+- What it ran: typecheck (clean); the full suite on a fresh database (221 passed, 0 failed); tests/migrator.db.test.ts 12 times in a row (19 passed each time, nothing left behind); about 25 hand attacks with plain-login roles, each on a freshly migrated database, with catalog queries; 27 of its own mutants; an em dash scan (none).
+- R6-1 verified fixed (reassign owned; alter table owner; 0006 recorded but the entry removed). A new owner that has its own default is accepted and what it creates is withheld. R6-2 verified for the stated case. R6-3, R6-4, R6-6 verified.
+- The outcome check is NOT complete. Findings: R7-1 (medium) a file containing COMMIT leaves the function committed while the migrator says "not applied"; R7-2 (medium) a deferred constraint trigger grants at commit after the check, exit 0; R7-3 (low to medium) a hostile `=` operator on the search_path blinds the check; R7-4 (low) a function in pg_catalog is excluded by schema name; R7-5 (low) an installed extension, or another session's temporary function, stops every migration; R7-6 (low) two real surviving mutants; R7-7 (low) test timeout ordering, one temp file outside cleanup, order-dependent tests. All of R7-1 to R7-4 need an unusual or hostile migration file; the reviewer verified the application login cannot trigger any of them (no temp objects, no create).
+- Reviewer mutants: 27 eligible, 24 killed, 3 survived (1 equivalent, 2 real: R7-6).
+- Legitimate use checked: fresh database migrated by a non-superuser owner; member with `options=-c role=<owner>`; no-op re-runs.
+- Not checked by the reviewer: event triggers; `prepare transaction` in a file; `set session authorization`; dump and restore; template copies; the builder's 22 mutants; R6-5, N2, R3-5.
+- The reviewer dropped its databases and roles and left the builder's database untouched.
+
+## 2026-12-08, run 9 close
+
+- Merged `fix/review-6-migrator-asserts-outcome` into `develop` after review 7. The merged code is the reviewed commit; only records were added after it. Review 7's findings are NOT fixed in this run, so there is no unreviewed fix in `develop`. Pushed both.
+- Correction to this run's claim and to the header of scripts/migrate.mjs: check 3 is not "the outcome itself" for every file. It holds for files that do not end the transaction, defer work to commit or change the search_path. The header is corrected with the fix (V2d), so that the code in `develop` stays the reviewed commit.
+- Parity rows changed: none. 0 rows verified against Lightspeed; this run had no Lightspeed access.
+- Playbook: rule 17 changed (what runs after the check, what can end the transaction, the guard's own search_path).
+- Next run should do first, in this order:
+  1. Check Lightspeed access (ENVIRONMENT.md) and record the result.
+  2. V2d, test first, one slice: R7-1 (after the file's SQL, require the migrator's own transaction is still open, for example a transaction-local marker set after BEGIN; report truthfully), R7-2 (`set constraints all immediate` before the check, and the same check after COMMIT and at every start, including the no-op path, with a non-zero exit), R7-3 (forced pg_catalog search_path and `operator(pg_catalog.=)` in HOLDS_DEFAULT and OPEN_TO_PUBLIC), R7-4 (oid below 16384 instead of schema names). Reproduce each of review 7's four routes as a test. Then R7-6 (procedure and aggregate; two files with the default lost between them) and R7-7. Decide R7-5 and write it in ASSUMPTIONS.md. Correct the migrator header. Mutation pass, then a new reviewer, briefed to prefix its roles and kill only its own process ids.
+  3. Only then V2c (R3-5 with N3 and N4).

@@ -356,7 +356,7 @@
     "severity": "low",
     "summary": "Nothing checks that later migrations run as the role that owns the tables; a function created by another role is executable by PUBLIC",
     "found": "2026-12-08 review 5",
-    "status": "partly fixed in run 8, see R6-1: the migrator refuses a file unless the connected role owns public.sale, but review 6 showed ownership is not the property that matters",
+    "status": "fixed for ordinary files, verified by review 7 (R6-1, R6-2); unusual or hostile files still get through, see R7-1 to R7-4",
     "evidence": "scripts/migrate.mjs; tests/migrator.db.test.ts"
   },
   {
@@ -380,7 +380,7 @@
     "severity": "low",
     "summary": "The default also withholds EXECUTE on functions created by a later extension; any extension the application calls needs explicit grants",
     "found": "2026-12-08 review 5",
-    "status": "noted, no extension in use",
+    "status": "noted, no extension in use. Since run 9 the migrator refuses every file while an extension function is executable by PUBLIC (R7-5)",
     "evidence": ""
   },
   {
@@ -396,32 +396,32 @@
     "severity": "medium",
     "summary": "After an ownership transfer (reassign owned, or alter table public.sale owner) the migrator applies files as the new owner, who has no default privilege entry, and the new functions are executable by PUBLIC. The owner check is a stand-in for the real property",
     "found": "2026-12-08 review 6",
-    "status": "OPEN: check the pg_default_acl entry of the current role, or assert inside each file's transaction that no function in public is executable by PUBLIC",
-    "evidence": ""
+    "status": "verified fixed by review 7: reassign owned and alter table owner both refused, nothing left behind",
+    "evidence": "scripts/migrate.mjs check 2; tests/migrator.db.test.ts"
   },
   {
     "id": "R6-2",
     "severity": "low",
     "summary": "A migration file that does set role, creates a function and resets role leaves a PUBLIC-executable function and the migrator reports success",
     "found": "2026-12-08 review 6",
-    "status": "OPEN: the per-file assertion of R6-1 would catch it",
-    "evidence": ""
+    "status": "verified fixed by review 7 for the stated case (set role inside a file is rolled back); the general statement is not complete, see R7-1 to R7-4",
+    "evidence": "scripts/migrate.mjs check 3; tests/migrator.db.test.ts"
   },
   {
     "id": "R6-3",
     "severity": "low",
     "summary": "Two real mutants of the migrator check survive: to_regclass('sale') without the schema, and session_user in place of current_user",
     "found": "2026-12-08 review 6",
-    "status": "OPEN",
-    "evidence": ""
+    "status": "verified fixed by review 7: both mutants killed",
+    "evidence": "tests/migrator.db.test.ts"
   },
   {
     "id": "R6-4",
     "severity": "low",
     "summary": "tests/migrator.db.test.ts needs a superuser (its header says less), creates a superuser login in the cluster, leaks it with its database and temp directory if the run is killed hard, and sets no timeout on the child process",
     "found": "2026-12-08 review 6",
-    "status": "OPEN",
-    "evidence": ""
+    "status": "verified fixed by review 7 (roles are plain logins, child timeout, honest header); small leftovers in R7-7",
+    "evidence": "tests/migrator.db.test.ts"
   },
   {
     "id": "R6-5",
@@ -436,6 +436,62 @@
     "severity": "low",
     "summary": "With MIGRATIONS_DIR set, the missing-file error still says db/migrations",
     "found": "2026-12-08 review 6",
+    "status": "verified fixed by review 7",
+    "evidence": "scripts/migrate.mjs"
+  },
+  {
+    "id": "R7-1",
+    "severity": "medium",
+    "summary": "A migration file that contains COMMIT ends the migrator transaction: the outcome check then runs outside it, the rollback does nothing, a PUBLIC-executable function stays committed and the message says \"not applied\"",
+    "found": "2026-12-08 review 7",
+    "status": "OPEN: after the file, require that the transaction the migrator opened is still open (transaction id or a transaction-local marker); refuse files that end it and say so truthfully",
+    "evidence": ""
+  },
+  {
+    "id": "R7-2",
+    "severity": "medium",
+    "summary": "A deferred constraint trigger in a file can grant EXECUTE to PUBLIC at commit, after the outcome check: exit 0, file recorded, function open; only a later unapplied file would report it",
+    "found": "2026-12-08 review 7",
+    "status": "OPEN: set constraints all immediate before the check; check again after COMMIT and at every migrator start, including the no-op path",
+    "evidence": ""
+  },
+  {
+    "id": "R7-3",
+    "severity": "medium",
+    "summary": "The check queries use unqualified operators: a file that leaves a search_path with a hostile = operator blinds the outcome check (exit 0, function open). Reviewer rated low to medium",
+    "found": "2026-12-08 review 7",
+    "status": "OPEN: force a pg_catalog-only search_path for the check queries and write operator(pg_catalog.=)",
+    "evidence": ""
+  },
+  {
+    "id": "R7-4",
+    "severity": "low",
+    "summary": "The outcome check excludes pg_catalog and information_schema by name, so a superuser migrator can commit a PUBLIC-executable function created in pg_catalog",
+    "found": "2026-12-08 review 7",
+    "status": "OPEN: exclude system functions by oid (below 16384), not by schema name",
+    "evidence": ""
+  },
+  {
+    "id": "R7-5",
+    "severity": "low",
+    "summary": "The outcome check has no notion of objects that are not the migrations' own: an installed extension, or a temporary function in another live session of a role with no default, makes every file fail until it is gone. The application login cannot cause either (verified: no temp, no create)",
+    "found": "2026-12-08 review 7",
+    "status": "OPEN: decide and document; exclude other backends' temporary schemas, and extension members only by an explicit allow list",
+    "evidence": ""
+  },
+  {
+    "id": "R7-6",
+    "severity": "low",
+    "summary": "Two real reviewer mutants of the migrator survive: outcome check limited to prokind f (procedures and aggregates untested, though caught by hand), and the default check made only before the first applied file. No tests yet for R7-1 to R7-3",
+    "found": "2026-12-08 review 7",
+    "status": "OPEN",
+    "evidence": ""
+  },
+  {
+    "id": "R7-7",
+    "severity": "low",
+    "summary": "tests/migrator.db.test.ts: child timeout (30 s) is longer than the vitest test timeout (20 s), so timedOut can never be what reports a hang; one temp file sits outside the cleanup list; one expectation passes because 5 files plus 1 equals 6; the first block's tests depend on each other in order",
+    "found": "2026-12-08 review 7",
     "status": "OPEN",
     "evidence": ""
   }

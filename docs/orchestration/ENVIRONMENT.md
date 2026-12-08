@@ -26,7 +26,9 @@ Sales cannot be deleted, so the scratch database grows with every test run. It i
 
 Two protections are settings of the database itself, not rows in it: the revoke of temporary objects (migration 0005) and the default privilege that keeps new functions from PUBLIC (migration 0006). A database made by any route other than running the migrations must be checked for both: `create database ... template` keeps the second and loses the first. Run migrations as the role that owns the tables. For mutation runs, give each mutant its own freshly migrated database: copy db/migrations, change one thing in the copy, and run the migrator with `MIGRATIONS_DIR` pointing at the copy (the variable exists for tests and mutation runs only).
 
-The migrator refuses to apply a file unless the connected role owns public.sale. That is not yet the whole protection (defects R6-1, R6-2): do not transfer table ownership between roles until it is.
+The migrator refuses to apply a file unless the current role owns public.sale and, once migration 0006 is applied, holds the default privilege that keeps new functions from PUBLIC; and it rolls a file back if any function outside the system schemas is executable by PUBLIC after it. Consequences: after an ownership transfer the new owner needs its own default (`alter default privileges for role <new owner> revoke execute on functions from public`) before it can migrate; an extension installed in the database stops every migration until its functions are revoked from PUBLIC (R7-5). The outcome check can still be passed by an unusual file (R7-1 to R7-4): migration files must not contain COMMIT, deferred triggers or search_path changes until those are closed.
+
+The migrator needs CREATE on schema public even for a run with nothing to apply.
 
 ## Lightspeed
 
