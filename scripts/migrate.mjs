@@ -7,24 +7,39 @@ import { join } from "node:path";
 import pg from "pg";
 
 const dir = join(import.meta.dirname, "..", "db", "migrations");
-const url = process.env.MIGRATION_DATABASE_URL ?? process.env.DATABASE_URL;
+const url = process.env.MIGRATION_DATABASE_URL;
 if (!url) {
-  console.error("migrate: DATABASE_URL is not set");
+  console.error("migrate: MIGRATION_DATABASE_URL is not set");
   process.exit(2);
 }
 
 const client = new pg.Client({ connectionString: url });
-await client.connect();
+try {
+  await client.connect();
+} catch (e) {
+  console.error(`migrate: cannot connect to the database (${e.code ?? "error"})`);
+  process.exit(1);
+}
 let applied = 0;
 try {
   await client.query(
     "create table if not exists schema_migrations (name text primary key, checksum text not null, applied_at timestamptz not null default now())",
   );
+  // One migrator at a time.
+  await client.query("select pg_advisory_lock(7265001)");
   const done = new Map(
     (await client.query("select name, checksum from schema_migrations")).rows.map((r) => [r.name, r.checksum]),
   );
-  for (const name of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
-    const sql = readFileSync(join(dir, name), "utf8");
+  const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+  for (const name of done.keys()) {
+    if (!files.includes(name)) throw new Error(`applied migration ${name} is missing from db/migrations`);
+  }
+  const lastApplied = [...done.keys()].sort().at(-1);
+  for (const name of files) {
+    if (!done.has(name) && lastApplied && name < lastApplied) throw new Error(`migration ${name} sorts before ${lastApplied}, which is already applied`);
+  }
+  for (const name of files) {
+    const sql = readFileSync(join(dir, name), "utf8").replace(/\r\n/g, "\n");
     const checksum = createHash("sha256").update(sql).digest("hex");
     if (done.has(name)) {
       if (done.get(name) !== checksum) throw new Error(`migration ${name} changed after it was applied`);

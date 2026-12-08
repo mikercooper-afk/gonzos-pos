@@ -1,1 +1,106 @@
-[]
+[
+  {
+    "id": "R1-1",
+    "severity": "high",
+    "summary": "Returns not tied to the original sale (over-return, repeat return, wrong product, return of a return, negative lines without an original)",
+    "found": "2026-12-08 review 1",
+    "status": "fixed, re-review pending",
+    "evidence": "tests/sale_record.db.test.ts: returns are tied to the original sale"
+  },
+  {
+    "id": "R1-2",
+    "severity": "medium",
+    "summary": "Concurrent duplicate requests threw instead of replaying",
+    "found": "2026-12-08 review 1",
+    "status": "fixed, re-review pending",
+    "evidence": "test: simultaneous duplicates all succeed, and exactly one posts"
+  },
+  {
+    "id": "R1-3",
+    "severity": "medium",
+    "summary": "A reused idempotency key with a different request was reported as success",
+    "found": "2026-12-08 review 1",
+    "status": "fixed, re-review pending",
+    "evidence": "test: a key reused for a different basket is refused"
+  },
+  {
+    "id": "R1-4",
+    "severity": "medium",
+    "summary": "Staff user not checked for venue or active",
+    "found": "2026-12-08 review 1",
+    "status": "fixed, re-review pending",
+    "evidence": "test: staff from another venue, inactive staff and unknown staff are refused"
+  },
+  {
+    "id": "R1-5",
+    "severity": "medium",
+    "summary": "Owner could move a line or payment into a closed sale, or truncate sale tables",
+    "found": "2026-12-08 review 1",
+    "status": "fixed, re-review pending",
+    "evidence": "migration 0003; tests: cannot be moved into a closed sale; cannot be truncated"
+  },
+  {
+    "id": "R1-6",
+    "severity": "medium",
+    "summary": "venue_id not tied together by the schema",
+    "found": "2026-12-08 review 1",
+    "status": "fixed, re-review pending",
+    "evidence": "migration 0003 composite foreign keys; test: rows cannot point across venues"
+  },
+  {
+    "id": "R1-7",
+    "severity": "medium",
+    "summary": "SET LOCAL ROLE was not a privilege boundary; app connected as the owner",
+    "found": "2026-12-08 review 1",
+    "status": "fixed, re-review pending",
+    "evidence": "scripts/provision-app-login.mjs; test: the application login is not a superuser"
+  },
+  {
+    "id": "R1-8",
+    "severity": "low",
+    "summary": "app_role grants wider than needed; no tie between totals and lines",
+    "found": "2026-12-08 review 1",
+    "status": "fixed in part: grants narrowed and close is checked by the database; closing is not behind a definer function",
+    "evidence": "migration 0003; test: a sale cannot be closed with totals that disagree"
+  },
+  {
+    "id": "R1-10",
+    "severity": "low",
+    "summary": "Some bad inputs threw raw database errors",
+    "found": "2026-12-08 review 1",
+    "status": "fixed, re-review pending",
+    "evidence": "tests: invalid_id and out_of_range"
+  },
+  {
+    "id": "R1-11",
+    "severity": "low",
+    "summary": "Change tender chosen from an unordered query",
+    "found": "2026-12-08 review 1",
+    "status": "fixed",
+    "evidence": "record.ts orders payment types by name"
+  },
+  {
+    "id": "R1-12",
+    "severity": "low",
+    "summary": "Migrator: no lock, missing or out-of-order files undetected, CRLF checksum risk, cluster-wide role",
+    "found": "2026-12-08 review 1",
+    "status": "fixed except the cluster-wide role name",
+    "evidence": "scripts/migrate.mjs, .gitattributes"
+  },
+  {
+    "id": "R1-13",
+    "severity": "low",
+    "summary": "Weak assertions and missing negative and concurrency tests",
+    "found": "2026-12-08 review 1",
+    "status": "fixed, re-review pending",
+    "evidence": "147 tests"
+  },
+  {
+    "id": "P2-TAX",
+    "severity": "unknown",
+    "summary": "On fractional quantities Lightspeed's line total_tax and tax_components differ; which drives the amount due is not established",
+    "found": "2026-12-08",
+    "status": "open, needs longer Lightspeed history",
+    "evidence": "docs/reference/2026-12-08-sale-arithmetic.md"
+  }
+]

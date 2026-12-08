@@ -17,3 +17,6 @@ Choices made without asking Mike. Newest at the bottom. Each has a date, the cho
 | 2026-12-08 | Rounding is half away from zero at every step | No tie observed in Lightspeed; to be tested in P2 |
 | 2026-12-08 | Line tax is line price x rate at five decimals (the tax_components figure) | 320 of 320 lines agree; one fractional line differs by a third of a cent on the other field |
 | 2026-12-08 | Change and cash back are recorded as a negative Cash payment | Seen on multi-payment sales |
+| 2026-12-08 | A negative line is only allowed on a return that names its original sale | All 3 negative lines seen in Lightspeed had return_for set |
+| 2026-12-08 | A return refunds at the original line's price and discount, not today's price | Lightspeed return lines carried the original unit price with price_set true |
+| 2026-12-08 | A return cannot exceed the original quantity less earlier returns, and a return cannot itself be returned | Control rule; Lightspeed's own limit to be confirmed in S6a |

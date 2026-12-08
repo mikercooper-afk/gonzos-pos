@@ -1,4 +1,6 @@
 // data: the one PostgreSQL pool, and the transaction helper every coordinator uses.
+// DATABASE_URL is the application login: a member of app_role that is not a
+// superuser and owns no tables. Migrations use MIGRATION_DATABASE_URL instead.
 import pg from "pg";
 
 let pool: pg.Pool | undefined;
@@ -18,12 +20,11 @@ export async function closePool(): Promise<void> {
   if (p) await p.end();
 }
 
-/** Runs fn on one client inside one transaction, as app_role. Any throw rolls everything back. */
+/** Runs fn on one client inside one transaction. Any throw rolls everything back. */
 export async function withTransaction<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
-    await client.query("SET LOCAL ROLE app_role");
     const result = await fn(client);
     await client.query("COMMIT");
     return result;

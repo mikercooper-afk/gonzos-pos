@@ -29,4 +29,22 @@ One entry per run. Real identities and measured results only.
 - Mutation pass on record.ts: 20 mutants, 18 killed first time. Two survivors (a return against another venue's sale; an inactive cash type used for change) each killed by a new test. Final: 20 of 20.
 - Database rules proved by test: a closed sale, its lines and its payments cannot be updated, deleted or added to by the app role or the owner; a refused sale leaves no rows and does not advance the invoice sequence; a repeated request posts once.
 - Not covered yet: a return is not checked against the quantities of the original sale; parked sales (SAVED) have no coordinator; store credit is a tender type only; no stock movement on sale; no screens.
-- Independent review: see the entry that follows.
+- Independent review: review 1 below.
+
+## 2026-12-08, review 1 (independent)
+
+- Reviewer: a separate reviewer agent launched from the builder session, read-only, which wrote none of the code. Reviewed commit `b5ed234c47029dd2f0b0998358ccc0feecb856f7`.
+- What it ran: typecheck, migrate, the 108-test suite (all passed); its own decimal reference against calc.ts; probe tests against the scratch database, including 4 simultaneous duplicate requests and 40 concurrent sales.
+- Financial verification: 3,029 sales, 3,029 settlements and 66,003 ex-VAT conversions compared with its own reference. 0 mismatches.
+- Verdict: APPROVE WITH FINDINGS. 1 high, 6 medium, 5 low, plus test-quality notes. Recorded in docs/quality/defects.json.
+- Open caveat it raised: on fractional quantities Lightspeed's two tax fields can differ; which one drives the amount due is not settled. Stays under P2.
+
+## 2026-12-08, run 4 (same interactive session): fixes from review 1
+
+- Worker: same builder session.
+- Fixed: returns tied to the original sale (finding 1); concurrent duplicates replay instead of throwing (2); a reused key with a different request is refused (3); staff must belong to the venue and be active (4); lines and payments cannot be moved between sales, and sale tables cannot be truncated (5); composite foreign keys make venue_id agree (6); the application now connects as a separate non-superuser login that owns nothing (7); narrower grants, sales must start SAVED, the invoice sequence only advances by one, and the database refuses to close a sale whose totals, payments or invoice number disagree (8); malformed ids and absurd amounts are refused as faults (10); the change tender is chosen in a fixed order (11); the migrator takes a lock, detects missing or out-of-order files and normalises line endings (12); weak assertions fixed and the missing cases added (13).
+- Not fixed: closing is not behind a security definer function, so the app login can still insert a SAVED sale directly (low). `app_role` is a cluster-wide role name (low). App-login refusals in tests come from grants; the owner tests are what prove the triggers.
+- Results: 3 migrations apply to an empty database; typecheck clean; 147 tests passed, 0 failed (5 files).
+- Mutation pass on the new logic in record.ts: 20 mutants, 19 killed first time; the survivor (request hash ignoring the lines) killed by a new assertion. Final 20 of 20.
+- Note: migration 0003 would not apply to the old scratch database because review probes had left a cross-venue audit row in it, which is the fault the new foreign key exists to stop. The scratch database was recreated. No real data exists yet.
+- Independent re-review of this commit: PENDING at the time of writing.

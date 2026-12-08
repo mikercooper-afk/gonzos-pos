@@ -1,6 +1,6 @@
 // Test fixture: one venue with the Lightspeed-style setup. Uses the owner connection.
 import { randomUUID } from "node:crypto";
-import { getPool } from "../../src/lib/db";
+import { ownerPool } from "./owner";
 
 export type Seed = {
   venueId: string; staffId: string; registerId: string; taxId: string; noTaxId: string;
@@ -8,12 +8,12 @@ export type Seed = {
   cash: string; card: string; inactiveType: string;
 };
 
-export async function seedVenue(options: { withCash?: boolean; cashActive?: boolean } = {}): Promise<Seed> {
-  const db = getPool();
+export async function seedVenue(options: { withCash?: boolean; cashActive?: boolean; invoiceSequence?: string } = {}): Promise<Seed> {
+  const db = ownerPool();
   const one = async (sql: string, params: unknown[]): Promise<string> => (await db.query(sql, params)).rows[0].id;
   const venueId = await one("insert into venue (name) values ($1) returning venue_id as id", [`Test venue ${randomUUID()}`]);
   const staffId = await one("insert into staff_user (venue_id, display_name, role) values ($1, 'Cashier', 'cashier') returning staff_user_id as id", [venueId]);
-  const registerId = await one("insert into register (venue_id, name) values ($1, 'Main Register') returning register_id as id", [venueId]);
+  const registerId = await one("insert into register (venue_id, name, invoice_sequence) values ($1, 'Main Register', $2) returning register_id as id", [venueId, options.invoiceSequence ?? "0"]);
   const taxId = await one("insert into tax (venue_id, name, rate_e5, is_default) values ($1, 'Standard Tax Rate', 15000, true) returning tax_id as id", [venueId]);
   const noTaxId = await one("insert into tax (venue_id, name, rate_e5) values ($1, 'No Tax', 0) returning tax_id as id", [venueId]);
   const product = (sku: string, priceE5: number, tax: string, active = true) =>
@@ -29,12 +29,12 @@ export async function seedVenue(options: { withCash?: boolean; cashActive?: bool
   };
 }
 
-export async function counts(venueId: string): Promise<Record<string, number>> {
-  const res = await getPool().query(
+export async function counts(venueId: string): Promise<{ sales: number; lines: number; payments: number; audits: number; sequence: string }> {
+  const res = await ownerPool().query(
     `select (select count(*) from sale where venue_id = $1)::int as sales,
             (select count(*) from sale_line where venue_id = $1)::int as lines,
             (select count(*) from sale_payment where venue_id = $1)::int as payments,
             (select count(*) from audit_event where venue_id = $1)::int as audits,
-            (select coalesce(sum(invoice_sequence), 0) from register where venue_id = $1)::int as sequence`, [venueId]);
+            (select coalesce(sum(invoice_sequence), 0) from register where venue_id = $1)::text as sequence`, [venueId]);
   return res.rows[0];
 }

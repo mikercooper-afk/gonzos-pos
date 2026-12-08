@@ -1,17 +1,67 @@
 {
-  "measured_at": "2026-12-08T06:30:00Z",
-  "environment": { "node": "22.23.5", "npm": "10.9.9", "postgres": "16.15", "vitest": "4.1.12" },
-  "commands": ["npm audit", "npx tsc --noEmit", "npm run migrate", "npx vitest run"],
+  "measured_at": "2026-12-08T07:10:00Z",
+  "environment": {
+    "node": "22.23.5",
+    "npm": "10.9.9",
+    "postgres": "16.15",
+    "vitest": "4.1.12"
+  },
+  "commands": [
+    "npm audit",
+    "npx tsc --noEmit",
+    "npm run migrate",
+    "npx vitest run"
+  ],
   "results": {
     "npm_audit_vulnerabilities": 0,
     "typecheck_errors": 0,
-    "migrations_applied": 2,
+    "migrations_applied": 3,
     "test_files_passed": 5,
-    "tests_passed": 108,
+    "tests_passed": 147,
     "tests_failed": 0,
     "tests_todo": 0
   },
-  "mutation": [{ "scope": "src/modules/sale/calc.ts", "eligible": 19, "killed": 19 }, { "scope": "src/modules/sale/record.ts", "eligible": 20, "killed": 20 }],
-  "unknown": ["branch coverage", "repository mutation score", "performance", "accessibility", "independent review", "CI on GitHub"],
-  "parity": { "rows": 29, "built": 2, "verified": 0 }
+  "mutation": [
+    {
+      "scope": "src/modules/sale/calc.ts",
+      "eligible": 19,
+      "killed": 19
+    },
+    {
+      "scope": "src/modules/sale/record.ts (run 3)",
+      "eligible": 20,
+      "killed": 20
+    },
+    {
+      "scope": "src/modules/sale/record.ts (run 4 new logic)",
+      "eligible": 20,
+      "killed": 20
+    }
+  ],
+  "unknown": [
+    "branch coverage",
+    "repository mutation score",
+    "performance",
+    "accessibility",
+    "CI on GitHub"
+  ],
+  "parity": {
+    "rows": 29,
+    "built": 2,
+    "verified": 0
+  },
+  "independent_review": {
+    "review_1": {
+      "commit": "b5ed234c47029dd2f0b0998358ccc0feecb856f7",
+      "verdict": "APPROVE WITH FINDINGS",
+      "financial_cases_compared": 72061,
+      "financial_mismatches": 0,
+      "findings": {
+        "high": 1,
+        "medium": 6,
+        "low": 5
+      }
+    },
+    "re_review_of_fixes": "pending"
+  }
 }

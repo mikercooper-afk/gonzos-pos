@@ -11,8 +11,12 @@ How each run works. Every run changes one rule here and cites its evidence. Remo
 7. The builder never reviews its own work.
 8. Record what was measured, with the command and the commit. Unknown stays unknown.
 9. Plain default screens. Function and correctness before visual refinement.
+10. For every money movement, write down the abuse cases first (too much, twice, wrong owner, wrong sign, wrong venue) and test each one.
+11. Tests connect as the application login. The owner connection is for seeding and for proving that triggers bind the owner too.
 
 ## Change log
 
 | Date | Rule | Change | Evidence |
 |---|---|---|---|
+| 2026-12-08 | 10 | Added | Review 1 finding 1: unlimited returns passed 108 tests |
+| 2026-12-08 | 11 | Added | Review 1 finding 7: owner connection hid a missing privilege boundary |

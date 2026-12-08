@@ -14,11 +14,14 @@ TypeScript, native self-hosted PostgreSQL through server-only parameterized `pg`
 
 ## Run
 
+Two database logins. The owner (`MIGRATION_DATABASE_URL`) runs migrations. The application (`DATABASE_URL`) is a separate login that is a member of `app_role`, is not a superuser and owns nothing, so grants and triggers are a real boundary. Tests use both.
+
 ```
 npm ci
 npm run typecheck
-DATABASE_URL=<disposable loopback url> npm run migrate
-DATABASE_URL=<same> npm test
+npm run migrate                        # needs MIGRATION_DATABASE_URL
+node scripts/provision-app-login.mjs   # needs MIGRATION_DATABASE_URL, APP_DB_USER, APP_DB_PASSWORD
+npm test                               # needs DATABASE_URL and MIGRATION_DATABASE_URL
 ```
 
 ## Invariants
@@ -31,6 +34,9 @@ DATABASE_URL=<same> npm test
 6. Card payments are a manual amount entry. No card data, no payment integration.
 7. Lightspeed is read-only. Never write to it. Never commit or print its token.
 8. An applied migration is never edited. Add a new one.
+9. A closed sale, its lines and its payments never change, for any role. A sale can only close when its totals, payments and invoice number agree with what is stored.
+10. A return is tied to its original sale: negative lines only, products on the original, never more than was sold less earlier returns, at the original price.
+11. venue_id agrees between a row and everything it points at (composite foreign keys).
 
 ## Human gates
 
