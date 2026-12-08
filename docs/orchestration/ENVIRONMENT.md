@@ -24,6 +24,8 @@ npm ci && npm run typecheck && npm run migrate && node scripts/provision-app-log
 
 Sales cannot be deleted, so the scratch database grows with every test run. It is disposable: it lives only in the workspace.
 
+Two protections are settings of the database itself, not rows in it: the revoke of temporary objects (migration 0005) and the default privilege that keeps new functions from PUBLIC (migration 0006). A database made by any route other than running the migrations must be checked for both: `create database ... template` keeps the second and loses the first. Run migrations as the role that owns the tables. For mutation runs, give each mutant its own freshly migrated database.
+
 ## Lightspeed
 
 Access is read-only and comes from the cloud environment, in one of two ways. Check both at the start of a run:
