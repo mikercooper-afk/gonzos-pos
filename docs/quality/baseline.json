@@ -1,5 +1,5 @@
 {
-  "measured_at": "2026-12-08 run 11 (hourly), commit b32c4036d0e58cc21cf4765c44e31fb3665a0669",
+  "measured_at": "2026-12-08 run 12 (hourly), commit 3651924 (merge of 9652397021ea927358595a325eb738c692b47003 into develop)",
   "environment": {
     "node": "22.23.5",
     "npm": "10.9.9",
@@ -13,11 +13,11 @@
     "npx vitest run"
   ],
   "results": {
-    "npm_audit_vulnerabilities": "unknown (not re-run in run 11; 0 when last measured)",
+    "npm_audit_vulnerabilities": "unknown (not re-run in run 12; 0 when last measured)",
     "typecheck_errors": 0,
     "migrations_applied": 6,
     "test_files_passed": 8,
-    "tests_passed": 250,
+    "tests_passed": 271,
     "tests_failed": 0,
     "tests_todo": 0
   },
@@ -75,6 +75,18 @@
       "killed": 23,
       "survived": 2,
       "note": "1 equivalent in practice (transaction id comparison after a successful rollback to the random savepoint, R9-3); 1 redundant layer (unqualified operators with the search_path forced). Both run 10 pairs (unqualified operators with the owner check or the default check unguarded) are now killed"
+    },
+    {
+      "scope": "scripts/migrate.mjs review 9 fixes, run 12 (builder)",
+      "eligible": 33,
+      "killed": 32,
+      "survived": 1,
+      "note": "1 redundant inside one run (the oid comparison before a file, covered by the same comparison at the start and after each commit; untested against another session swapping the table between files). A first batch had 5 survivors of 28: 4 led to new tests or a fix, 1 condition (indisvalid) was removed"
+    },
+    {
+      "scope": "scripts/migrate.mjs review 9 fixes, review 10 (reviewer)",
+      "eligible": 9,
+      "killed": 9
     }
   ],
   "unknown": [

@@ -548,24 +548,24 @@
     "severity": "medium",
     "summary": "Exit 0 \"1 applied\" with a record only the migrator session can see, so the next run tries to apply the file again (fails on the first object that exists). Two routes as the non-superuser owner: (a) the file enables and forces row level security on public.schema_migrations with a policy tied to pg_backend_pid(); (b) the file renames the table and puts a view with an INSTEAD OF INSERT trigger in its place, showing staged rows only to the inserting backend",
     "found": "2026-12-08 review 9",
-    "status": "OPEN: before trusting the table, in the file transaction and after commit, check its structure under the forced search_path (ordinary table, expected owner, relrowsecurity and relforcerowsecurity false, no pg_rewrite rows, no user triggers, the primary key); otherwise roll back as not applied. Both reproductions as tests",
-    "evidence": ""
+    "status": "verified fixed by review 10: both routes exit 1 \"not applied\", rolled back, a second connection as the owner sees the database unchanged. The migrator now checks what public.schema_migrations is (ordinary permanent table, the one the run started with, owned by the migrating role, no row level security, rule or trigger, name the primary key) at every start, before each file, in the file's transaction and after the commit. Not complete: see R10-1 (a temporary inheritance child)",
+    "evidence": "scripts/migrate.mjs check 6, tests/migrator.db.test.ts, commit 9652397"
   },
   {
     "id": "R9-2",
     "severity": "low",
     "summary": "Post-commit message untrue when work at commit changes the record instead of removing it: it says the record is NOT there and the next run would apply the file again; the row exists with another checksum and the next run refuses the file as changed",
     "found": "2026-12-08 review 9",
-    "status": "OPEN: after the commit tell zero rows from a row with another checksum, as aftermath() does; add the test",
-    "evidence": ""
+    "status": "verified fixed by review 10: a record changed at the commit is worded as changed and the next run refuses the file as changed. Found by this run's mutants and fixed with it: a record table dropped at the commit is reported as applied with a record that cannot be read",
+    "evidence": "tests/migrator.db.test.ts, commit 9652397"
   },
   {
     "id": "R9-3",
     "severity": "low",
     "summary": "Test gap, no behaviour defect: the transaction id comparison on the error path has no test (builder mutant m06 and reviewer mutant M5 survive). Equivalent in practice: the savepoint name is 96 random bits",
     "found": "2026-12-08 review 9",
-    "status": "OPEN: say in the code that the comparison is defence in depth, or drop it",
-    "evidence": ""
+    "status": "closed: the comparison is stated in the code as defence in depth (review 10 saw the comment). Still no test tells it apart, by design",
+    "evidence": "scripts/migrate.mjs, commit 9652397"
   },
   {
     "id": "R9-4",
@@ -573,6 +573,38 @@
     "summary": "PREPARE TRANSACTION inside a file is untested (max_prepared_transactions is 0 in the workspace cluster). By reading, the error path would word an in-progress prepared transaction as \"no longer open\" and not mention that it is left holding locks",
     "found": "2026-12-08 review 9",
     "status": "OPEN: test on a cluster started with max_prepared_transactions above 0",
+    "evidence": ""
+  },
+  {
+    "id": "R10-1",
+    "severity": "medium",
+    "summary": "Exit 0 \"1 applied\" with a record only the migrator session can see, third route (same harm as R9-1, not a regression): work deferred to the commit creates a temporary table that inherits from public.schema_migrations and moves the file's record into it. The post-commit read (without ONLY) finds the row in the session's own temporary child; the structure check does not look at pg_inherits. A second connection sees no record; the next run fails on the first object that exists",
+    "found": "2026-12-08 review 10",
+    "status": "OPEN: read the record and the list at the start with FROM ONLY; add to the structure check that no pg_inherits row has the table as parent or child (not relhassubclass, which stays true); review 10's file as a test, read from a second connection",
+    "evidence": ""
+  },
+  {
+    "id": "R10-2",
+    "severity": "low",
+    "summary": "A file that deletes the records of earlier files at the commit ends in exit 0 \"1 applied\"; the next run fails with \"sorts before ..., which is already applied\". Stated in the migrator header as not checked",
+    "found": "2026-12-08 review 10",
+    "status": "OPEN: after the commit compare the names and checksums of earlier records with the list read at the start",
+    "evidence": ""
+  },
+  {
+    "id": "R10-3",
+    "severity": "low",
+    "summary": "Wording: when work at the commit leaves the session in another role, the post-commit report says the record cannot be read (permission denied) although it is stored and correct and the next run exits 0. True of that session, more alarming than the facts",
+    "found": "2026-12-08 review 10",
+    "status": "OPEN: reset the role before the post-commit reads",
+    "evidence": ""
+  },
+  {
+    "id": "R10-4",
+    "severity": "unknown",
+    "summary": "By reading only, not reproduced: the post-commit structure and PUBLIC reads are not inside a try as the record read is; if either threw after the commit the output would be the raw error without \"IS applied\"",
+    "found": "2026-12-08 review 10",
+    "status": "OPEN: wrap both, or show they cannot throw",
     "evidence": ""
   }
 ]

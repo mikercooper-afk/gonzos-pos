@@ -300,3 +300,43 @@ One entry per run. Real identities and measured results only.
   1. Check Lightspeed access (ENVIRONMENT.md) and record the result.
   2. V2f, test first, one small slice: R9-1 (a structure check of public.schema_migrations under the forced search_path, inside the file's transaction and after the commit; review 9's two files as tests, each also read from a second connection as the owner), R9-2 (post-commit wording for a changed record), R9-3 (one comment). Mutation pass four at a time is safe now. New reviewer.
   3. Then V2c (R3-5 with N3 and N4), whatever that review finds, unless it finds a medium or worse: this was the sixth migrator round and the reach of each new finding has shrunk to hostile migration files, which a person reviews before they are applied.
+
+## 2026-12-08, run 12 (sixth hourly run): review 9 findings R9-1 to R9-3
+
+- Worker: hourly scheduled session `session_01PiasTptrs4AWLbZ124pSMb`. One builder. Branch `fix/review-9-migrator-record-table-structure`, commit `9652397021ea927358595a325eb738c692b47003`.
+- Lightspeed access: none. `LS_PERSONAL_TOKEN` not set; the plain request to the store got no HTTP response (curl code 000). Sixth hourly run without access. No parity row could be verified. Nothing in this slice depended on Lightspeed behaviour.
+- Baseline before work, commit `4f7bfef` (develop): `npm ci`, `npm run typecheck` clean, `npm run migrate` 6 applied to an empty database, `node scripts/provision-app-login.mjs`, `npm test` 250 passed, 0 failed (8 files). PostgreSQL 16, Node 22.23.5.
+- Branches reviewed: `develop` and the last five fix branches (review 4 to review 8). All merged; no failures or reverts. Open work was review 9's findings (backlog V2f), so nothing new was started.
+- Slice (backlog V2f). Tests first: 17 new tests run against the unchanged migrator, 16 failed and 1 passed (the honest file, as intended).
+  - R9-1: check 6. The migrator reads what public.schema_migrations is from the catalog under the forced search_path: an ordinary permanent table, the same oid the run started with, owned by the migrating role, no row level security (on at all, forced or not), no rule, no trigger of any kind, name its primary key. At every start before the list of applied files is read (owner not compared there); before each file ("not applied, the file was not run"); inside the file's transaction after the read-back ("not applied", rolled back, reported together with anything open to PUBLIC so neither hides the other); after the commit ("IS applied ... no longer the plain table"). Both of review 9's files are tests, each read from a second connection as the owner.
+  - R9-2: after the commit a record with another checksum is worded as changed (the next run refuses the file), a missing one as missing.
+  - R9-3: comment in the code that the transaction id comparison is defence in depth.
+  - Found by this run's mutants and fixed in the slice: a record table dropped at the commit gave a raw "relation does not exist" with no word that the file is applied; it is now "IS applied, but its record cannot be read". The `indisvalid` condition on the key was removed (no way found to make it matter; one condition less that no test tells apart).
+  - No migration added or changed. tests/migrator.db.test.ts went from 48 tests to 69.
+  - One existing test (a trigger on the record that grants) failed against the first version of the fix because the new refusal came before the PUBLIC one. The test was not changed; the migrator now reports both.
+- Results at the merged commit: typecheck clean; 271 tests passed, 0 failed (8 files).
+- Mutation pass (builder) on scripts/migrate.mjs, each mutant in a copy with tests/migrator.db.test.ts, four at a time, control passed. First batch: 5 survivors of 28 run (a unique index that is not the primary key; an invalid key; the oid not compared before a file; the oid and the owner not compared after the commit; a missing table not reported). Three tests added (swap, change of owner and drop at the commit) and one case (unique index); the invalid key condition removed. Final on the committed code: 33 eligible, 32 killed, 1 survived (the oid comparison before a file: redundant inside one run with the same comparison at the start and after each commit; it only matters if another session swaps the table between two files, which no test does).
+- A mistake of this run: the first mutant batch ran in the foreground, hit the 10 minute tool limit and was killed, leaving 142 `zz_` databases and 12 roles. Dropped by hand; 0 and 0 afterwards. The second batch ran in the background and left none.
+- Claimed, under review at the time of the commit: that "applied" is only printed when the record is in a plain table every session reads.
+
+## 2026-12-08, review 10 (independent): APPROVE WITH FINDINGS
+
+- Reviewer: subagent `a1e05567c934ddcbe`, launched by the run 12 session, new to the code, worked in a clone at /tmp/review10 with its own databases and roles (prefix rv10_). Reviewed commit `9652397021ea927358595a325eb738c692b47003` against `4f7bfef`.
+- What it reported running, as a non-superuser owner: both R9-1 routes (exit 1, "not applied", rolled back, second connection unchanged); R9-2 (worded as changed; next run said changed after it was applied); honest use (6 files on a fresh database, no-op run, a member login with `-c role=<owner>`, the member without the option refused as before); tests/migrator.db.test.ts (69 passed); the test diff (only the header comment line removed); 9 of its own mutants.
+- R9-1 (both routes), R9-2, R9-3: verified fixed.
+- New findings, none a regression from the parent: R10-1 (medium) a temporary table that inherits from public.schema_migrations, created and filled at the commit, shows the record to the migrator session only: exit 0, "1 applied", second connection sees no record, the next run fails. R10-2 (low) records of earlier files deleted at the commit are not detected (the header says so). R10-3 (low) a role change at the commit makes the report say the record cannot be read when it is stored. R10-4 (unknown, by reading) the post-commit structure and PUBLIC reads are not in a try.
+- Reviewer mutants: 9 eligible, 9 killed, 0 survived.
+- Not run by the reviewer: PREPARE TRANSACTION (R9-4), mutants on the start check, rules, key and relkind checks, the full suite and typecheck, superuser-only attacks.
+- The reviewer reported dropping its databases and roles; tool time about 8 minutes by the harness.
+
+## 2026-12-08, run 12 close
+
+- Merged `fix/review-9-migrator-record-table-structure` into `develop` (merge `3651924`) after review 10. The merged code is the reviewed commit; only records were added after it. Review 10's findings are NOT fixed in this run, so there is no unreviewed fix in `develop`. Pushed both.
+- Correction to this run's claim: "applied" is still untrue to a later run on the route of R10-1 (a temporary inheritance child at the commit).
+- Open defects after this run: 3 medium, 13 low, 3 unknown; no critical or high.
+- Parity rows changed: none. 0 rows verified against Lightspeed; this run had no Lightspeed access.
+- Playbook: rule 18 changed (name every way a read of a table can differ between sessions, read with ONLY, and list what the structure check does not look at).
+- Next run should do first, in this order:
+  1. Check Lightspeed access (ENVIRONMENT.md) and record the result.
+  2. V2g, test first, the smallest slice yet: R10-1 only (RECORD and the list at the start read `from only public.schema_migrations`; the structure check refuses any pg_inherits row with the table as parent or child; review 10's file as a test read from a second connection; a plain inheritance child inside the file as a second test), plus R10-3 (`reset role` before the post-commit reads) and R10-4 (a try around the two reads) if they fit. Run mutant batches in the background and poll, never in the foreground. New reviewer.
+  3. Then V2c (R3-5 with N3 and N4) whatever that review finds below high. Seven migrator rounds have each found a narrower hostile-file route; the header already says a person reviews a file before it is applied. R10-2 goes to V3.
