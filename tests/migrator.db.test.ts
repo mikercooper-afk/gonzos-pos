@@ -1,4 +1,4 @@
-// The migrator's guards (reviews 5, 6, 7, 8, 9 and 10, 8 December 2026).
+// The migrator's guards (reviews 5, 6, 7, 8, 9, 10 and 11, 8 December 2026).
 //
 // The default that keeps new functions from PUBLIC (migration 0006) is stored
 // per database for the role that ran it. Review 5 (F2): a file run by another
@@ -1505,5 +1505,261 @@ describe("a connection lost after the commit is still reported as an applied fil
     expect(r.err).toContain("9001_lost.sql IS applied and recorded, and what is executable by PUBLIC could not be read (canceling statement due to lock timeout) (work deferred");
     expect(r.err).not.toMatch(/what public\.schema_migrations is could not be read/);
     expect(await appliedAsOwner(db)).toContain("9001_lost.sql");
+  });
+});
+
+// Review 11 (R11-1, R11-2). The checks so far listed what the record table must
+// not have (row level security, rules, triggers, children). They did not say
+// what it is: a table of no type, with exactly the three columns the migrator
+// made, of PostgreSQL's own types, depending on nothing but the schema it is
+// in. A table or a column that hangs on something temporary is dropped when
+// the session that made the temporary thing ends, and a column of another type
+// can show the session that reads it back a name no other reader sees.
+//
+// migrate() resolves when the migrator's process has exited, so everything
+// read after it is read after the migrator's session has ended (playbook rule
+// 18): that is when a temporary type, and whatever hangs on it, goes.
+const COLUMNS = [
+  { name: "name", type: "text", schema: "pg_catalog", typmod: -1, collation: "default", notnull: true },
+  { name: "checksum", type: "text", schema: "pg_catalog", typmod: -1, collation: "default", notnull: true },
+  { name: "applied_at", type: "timestamptz", schema: "pg_catalog", typmod: -1, collation: null, notnull: true },
+];
+// The columns, the type the table is of and what it depends on, read from the
+// catalog by a superuser on a new connection. null when there is no such table.
+const wholeTable = async (db: string): Promise<Record<string, unknown> | null> =>
+  (await query(urlFor(db), `
+    select c.reloftype::int as oftype,
+      (select coalesce(json_agg(json_build_object('name', a.attname, 'type', t.typname, 'schema', n.nspname, 'typmod', a.atttypmod,
+                'collation', (select l.collname from pg_collation l where l.oid = a.attcollation), 'notnull', a.attnotnull) order by a.attnum), '[]'::json)
+       from pg_attribute a join pg_type t on t.oid = a.atttypid join pg_namespace n on n.oid = t.typnamespace
+       where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped) as columns,
+      (select coalesce(json_agg(pg_describe_object(d.refclassid, d.refobjid, d.refobjsubid) order by pg_describe_object(d.refclassid, d.refobjid, d.refobjsubid)), '[]'::json)
+       from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid) as depends
+    from pg_class c where c.oid = to_regclass('public.schema_migrations')`)).rows[0] ?? null;
+const WHOLE = { oftype: 0, columns: COLUMNS, depends: ["schema public"] };
+const typeExists = async (db: string, name: string): Promise<boolean> =>
+  (await query(urlFor(db), "select count(*)::int as n from pg_type where typname = $1", [name])).rows[0].n > 0;
+
+describe("the record table is all of what the migrator made, and hangs on nothing (review 11, R11-1, R11-2)", () => {
+  // The file is refused and rolled back. After the migrator has exited the
+  // table is still there, as it was, with every earlier record, and the next
+  // run has nothing to apply.
+  const refused = async (db: string, dir: string, file: string, why: RegExp[]): Promise<Run> => {
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.err).toContain(`${file} not applied`);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toMatch(NOT_PLAIN);
+    for (const w of why) expect(r.err).toMatch(w);
+    expect(r.err).toMatch(/The file is rolled back/);
+    expect(r.err).not.toMatch(/IS applied/);
+    expect(await wholeTable(db)).toEqual(WHOLE);
+    expect(await recordTable(db)).toEqual({ ...PLAIN, owner: ownerRole });
+    expect(await appliedAsOwner(db)).toHaveLength(fileCount);
+    expect(await appliedAsOwner(db)).not.toContain(file);
+    expect(await tableExists(db, "zz_plain")).toBe(false);
+    rmSync(join(dir, file));
+    const again = await migrate(urlFor(db, ownerRole), dir);
+    expect([again.code, again.out.trim(), again.err]).toEqual([0, `migrate: 0 applied, ${fileCount} already in place`, ""]);
+    return r;
+  };
+  const AS_MADE = /its columns are not name text not null, checksum text not null, applied_at timestamp with time zone not null, as the migrator made them/;
+
+  test("a freshly migrated database has exactly the table these tests expect", async () => {
+    const { db } = await scratch();
+    expect(await wholeTable(db)).toEqual(WHOLE);
+  });
+
+  test("review 11 file 1: the table made a typed table of a temporary composite type would go when the migrator's session ends", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_typed.sql"),
+      "create table public.zz_plain (n int);\n"
+      + "create type pg_temp.zz_t as (name text, checksum text, applied_at timestamptz);\n"
+      + "alter table public.schema_migrations of pg_temp.zz_t;\n");
+    const r = await refused(db, dir, "9001_typed.sql", [/it is a typed table \(of pg_temp\.zz_t\)/, /it depends on type pg_temp\.zz_t/]);
+    // The columns are the same three, so that is not what is reported.
+    expect(r.err).not.toMatch(/its columns are not/);
+  });
+
+  test("a typed table of a permanent type is refused too: dropping the type would take the records", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_typed.sql"),
+      "create table public.zz_plain (n int);\n"
+      + "create type public.zz_t as (name text, checksum text, applied_at timestamptz);\n"
+      + "alter table public.schema_migrations of public.zz_t;\n");
+    await refused(db, dir, "9001_typed.sql", [/it is a typed table \(of public\.zz_t\)/, /it depends on type public\.zz_t/]);
+    expect(await typeExists(db, "zz_t")).toBe(false);
+  });
+
+  test("review 11 file 2a: checksum changed to a temporary domain would lose the column when the migrator's session ends", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_domain.sql"),
+      "create table public.zz_plain (n int);\n"
+      + "create domain pg_temp.zz_d as text;\n"
+      + "alter table public.schema_migrations alter column checksum type pg_temp.zz_d;\n");
+    const r = await refused(db, dir, "9001_domain.sql", [AS_MADE, /found: name text not null, checksum pg_temp\.zz_d not null, applied_at timestamp with time zone not null/, /it depends on type pg_temp\.zz_d/]);
+    expect(r.err).not.toMatch(/typed table/);
+  });
+
+  test("review 11 file 2b: name changed to an enum that casts to text through the file's own function, its label renamed when the migrator makes deferred triggers run", async () => {
+    const { db, dir } = await scratch();
+    const labels = [...readdirSync(dir).filter((f) => f.endsWith(".sql")), "9001_enum.sql"].map((f) => `'${f}'`).join(", ");
+    writeFileSync(join(dir, "9001_enum.sql"),
+      "create table public.zz_plain (n int);\n"
+      + `create type public.zz_e as enum (${labels});\n`
+      // The cast gives the file's own name back for the label it is renamed to.
+      + "create function public.zz_txt(public.zz_e) returns text language sql stable set search_path = pg_catalog, public, pg_temp as "
+      + "$$ select case when pg_catalog.textin(pg_catalog.enum_out($1)) = '9001_other.sql' then '9001_enum.sql' else pg_catalog.textin(pg_catalog.enum_out($1)) end $$;\n"
+      + "create cast (public.zz_e as text) with function public.zz_txt(public.zz_e) as implicit;\n"
+      + "alter table public.schema_migrations alter column name type public.zz_e using name::public.zz_e;\n"
+      + "create function public.zz_rename() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as "
+      + "$$ begin alter type public.zz_e rename value '9001_enum.sql' to '9001_other.sql'; return null; end $$;\n"
+      + "create constraint trigger zz_c after insert on public.zz_plain deferrable initially deferred for each row execute function public.zz_rename();\n"
+      + "insert into public.zz_plain values (1);\n");
+    const r = await refused(db, dir, "9001_enum.sql", [AS_MADE, /found: name public\.zz_e not null, checksum text not null/, /it depends on type public\.zz_e/]);
+    expect(r.err).not.toMatch(/its record was not stored/);
+    expect(await typeExists(db, "zz_e")).toBe(false);
+    // What every other reader sees: the names of the files that were applied.
+    expect(await appliedAsOwner(db)).toEqual(readdirSync(dir).filter((f) => f.endsWith(".sql")).sort());
+  });
+
+  test("a column added to the record table is refused", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_more.sql"), "create table public.zz_plain (n int);\nalter table public.schema_migrations add column zz_note text;\n");
+    const r = await refused(db, dir, "9001_more.sql", [AS_MADE, /applied_at timestamp with time zone not null, zz_note text\)/]);
+    expect(r.err).not.toMatch(/it depends on/);
+  });
+
+  test("a column taken away is refused, though the migrator's own insert and read would still work without applied_at", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_fewer.sql"), "create table public.zz_plain (n int);\nalter table public.schema_migrations drop column applied_at;\n");
+    await refused(db, dir, "9001_fewer.sql", [AS_MADE, /\(found: name text not null, checksum text not null\)/]);
+  });
+
+  test("a column of another built-in type is refused: varchar is not text", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_varchar.sql"), "create table public.zz_plain (n int);\nalter table public.schema_migrations alter column checksum type varchar(64);\n");
+    await refused(db, dir, "9001_varchar.sql", [AS_MADE, /checksum character varying\(64\) not null/]);
+  });
+
+  test("the same type with a modifier is refused: timestamptz(0) drops the fraction of applied_at", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_typmod.sql"), "create table public.zz_plain (n int);\nalter table public.schema_migrations alter column applied_at type timestamptz(0);\n");
+    await refused(db, dir, "9001_typmod.sql", [AS_MADE, /applied_at timestamp\(0\) with time zone not null/]);
+  });
+
+  test("a column that may be null is refused", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_null.sql"), "create table public.zz_plain (n int);\nalter table public.schema_migrations alter column checksum drop not null;\n");
+    await refused(db, dir, "9001_null.sql", [AS_MADE, /found: name text not null, checksum text, applied_at/]);
+  });
+
+  test("name under another collation is refused: equal would no longer mean the same to every reader", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_collate.sql"), "create table public.zz_plain (n int);\nalter table public.schema_migrations alter column name type text collate \"C\";\n");
+    const r = await refused(db, dir, "9001_collate.sql", [AS_MADE, /found: name text collate "C" not null, checksum text not null/]);
+    // PostgreSQL's own collations leave no dependency: only the column tells.
+    expect(r.err).not.toMatch(/it depends on/);
+  });
+
+  test("the columns in another order are refused", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_order.sql"),
+      "create table public.zz_plain (n int);\n"
+      + "alter table public.schema_migrations add column c2 text;\nupdate public.schema_migrations set c2 = checksum;\n"
+      + "alter table public.schema_migrations drop column checksum;\nalter table public.schema_migrations rename column c2 to checksum;\n"
+      + "alter table public.schema_migrations alter column checksum set not null;\n");
+    await refused(db, dir, "9001_order.sql", [AS_MADE, /found: name text not null, applied_at timestamp with time zone not null, checksum text not null/]);
+  });
+
+  test("a dropped column leaves no live column behind and is not refused", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_dropped.sql"),
+      "alter table public.schema_migrations add column zz_note text;\nalter table public.schema_migrations drop column zz_note;\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect([r.code, r.out.trim(), r.err]).toEqual([0, `migrate: 1 applied, ${fileCount} already in place`, ""]);
+    expect(await appliedAsOwner(db)).toContain("9001_dropped.sql");
+    expect(await wholeTable(db)).toEqual(WHOLE);
+  });
+
+  test("the table made a member of an extension by hand: nothing is applied, even with nothing to apply, since dropping the extension would take the records", async () => {
+    const { db, dir } = await scratch();
+    // Only a superuser can do this to plpgsql. The columns and the type are
+    // untouched, so only the dependency tells.
+    await query(urlFor(db), "alter extension plpgsql add table public.schema_migrations");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toMatch(/nothing applied: public\.schema_migrations is not the plain table/);
+    expect(r.err).toMatch(/\(it depends on extension plpgsql\)/);
+    writeFileSync(join(dir, "9001_never.sql"), "select 1/0;\n");
+    const withFile = await migrate(urlFor(db, ownerRole), dir);
+    expect(withFile.code).toBe(1);
+    expect(withFile.err).toMatch(/nothing applied/);
+    expect(withFile.err).not.toMatch(/division by zero/);
+    rmSync(join(dir, "9001_never.sql"));
+    await query(urlFor(db), "alter extension plpgsql drop table public.schema_migrations");
+    expect(await wholeTable(db)).toEqual(WHOLE);
+    const again = await migrate(urlFor(db, ownerRole), dir);
+    expect([again.code, again.out.trim(), again.err]).toEqual([0, `migrate: 0 applied, ${fileCount} already in place`, ""]);
+  });
+
+  test("two things it depends on are both named", async () => {
+    const { db, dir } = await scratch();
+    // Made in the order that is not the order they are named in.
+    await query(urlFor(db, ownerRole), "create type public.zz_t as (name text, checksum text, applied_at timestamptz)");
+    await query(urlFor(db, ownerRole), "alter table public.schema_migrations of public.zz_t");
+    await query(urlFor(db), "alter extension plpgsql add table public.schema_migrations");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toMatch(/nothing applied/);
+    expect(r.err).toMatch(/it is a typed table \(of public\.zz_t\); it depends on extension plpgsql, type public\.zz_t\)/);
+  });
+
+  test("a column type changed by hand before the run: nothing is applied and the list of applied files is not read through it", async () => {
+    const { db, dir } = await scratch();
+    await query(urlFor(db, ownerRole), "create domain public.zz_d as text");
+    await query(urlFor(db, ownerRole), "alter table public.schema_migrations alter column name type public.zz_d");
+    await query(urlFor(db, ownerRole), "alter table public.schema_migrations alter column checksum type public.zz_d");
+    writeFileSync(join(dir, "9001_never.sql"), "select 1/0;\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toMatch(/nothing applied: public\.schema_migrations is not the plain table/);
+    expect(r.err).toMatch(AS_MADE);
+    expect(r.err).toMatch(/found: name public\.zz_d not null, checksum public\.zz_d not null, applied_at/);
+    // Two columns hang on the one type; it is named once.
+    expect(r.err).toMatch(/\); it depends on type public\.zz_d\)\. Inspect/);
+    expect(r.err).not.toMatch(/division by zero/);
+  });
+
+  test("the table made a typed table of a temporary type at the commit itself cannot be undone: reported as applied with a table that is not plain, and the table is gone once the migrator has exited", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_late.sql"), atTheCommit(
+      "create type pg_temp.zz_t as (name text, checksum text, applied_at timestamptz); "
+      + "alter table public.schema_migrations of pg_temp.zz_t;"));
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toContain("9001_late.sql IS applied and recorded, and public.schema_migrations is no longer the plain table");
+    expect(r.err).toMatch(/it is a typed table \(of pg_temp\.zz_t\); it depends on type pg_temp\.zz_t\)/);
+    expect(r.err).toMatch(/Inspect the database before migrating again/);
+    // What the words were about: the session has ended, and the table with it.
+    expect(await wholeTable(db)).toBeNull();
+    expect(await tableExists(db, "zz_a")).toBe(true);
+  });
+
+  test("a column changed at the commit itself is reported with the applied file", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_late.sql"), atTheCommit("alter table public.schema_migrations alter column checksum type varchar(64);"));
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.err).toContain("9001_late.sql IS applied and recorded, and public.schema_migrations is no longer the plain table");
+    expect(r.err).toMatch(AS_MADE);
+    expect(r.err).toMatch(/Inspect the database before migrating again/);
+    expect(await appliedAsOwner(db)).toContain("9001_late.sql");
+    const again = await migrate(urlFor(db, ownerRole), dir);
+    expect(again.code).toBe(1);
+    expect(again.err).toMatch(/nothing applied: public\.schema_migrations is not the plain table/);
   });
 });

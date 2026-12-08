@@ -30,7 +30,16 @@
 //    started with, with no row level security, rule or trigger, name as its
 //    primary key, and no table that inherits from it or that it inherits from
 //    (review 10, R10-1). The record and the list of applied files are read
-//    with ONLY, so a child's rows are never read as records. Checked at every start before the list of applied files
+//    with ONLY, so a child's rows are never read as records. And it is all of
+//    what the migrator made and hangs on nothing else (review 11, R11-1 and
+//    R11-2): a table of no type (pg_class.reloftype is 0); exactly the live
+//    columns name, checksum, applied_at, in that order, of pg_catalog's text,
+//    text and timestamptz, with no type modifier, the default collation and
+//    not null; and no pg_depend row from the table or a column of it to
+//    anything but the schema public. A table or column that hangs on a
+//    temporary type is dropped when the session that made the type ends, and
+//    a column of another type can show the session that reads it back a name
+//    no other reader sees. Checked at every start before the list of applied files
 //    is read from it; before each file, where it must also be owned by the
 //    migrating role; inside the file's transaction after the record is read
 //    back; and after the commit. A record read back by the session that wrote
@@ -45,9 +54,17 @@
 //   in a file, also followed by an error; work deferred to commit; a hostile
 //   operator on the search_path; a function in pg_catalog; a rule or trigger
 //   on public.schema_migrations), and check 6 against the two review 9 found
-//   (row level security; a view in its place) and the one review 10 found (a
-//   temporary inheritance child). Whether other routes exist is
+//   (row level security; a view in its place), the one review 10 found (a
+//   temporary inheritance child) and the three review 11 found (a typed table
+//   of a temporary type; a column of a temporary domain; a column of an enum
+//   with its own cast to text). Whether other routes exist is
 //   for a reviewer to say; see docs/quality/defects.json.
+// - Check 6 does not look at: column defaults (the migrator gives name and
+//   checksum itself; applied_at is filled by its default), check constraints,
+//   indexes other than the primary key, dropped columns, storage settings,
+//   comments, or what the objects that belong to the table (its indexes,
+//   constraints and defaults) depend on in their turn. Losing one of those
+//   makes a later insert fail or changes nothing; it does not take a record.
 // - Check 6 looks at the table, not at its rows. A file that deletes or changes
 //   the records of earlier files is not detected here; the next run then fails
 //   on a missing or changed record.
@@ -121,6 +138,34 @@ const STRUCTURE = `
     (select pg_catalog.count(*) from pg_catalog.pg_trigger t where t.tgrelid ${EQ} c.oid)::pg_catalog.int4 as triggers,
     (select pg_catalog.count(*) from pg_catalog.pg_inherits h where h.inhparent ${EQ} c.oid)::pg_catalog.int4 as children,
     (select pg_catalog.count(*) from pg_catalog.pg_inherits h where h.inhrelid ${EQ} c.oid)::pg_catalog.int4 as parents,
+    c.reloftype ${EQ} 0::pg_catalog.oid as untyped, (select i.identity from pg_catalog.pg_identify_object('pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid, c.reloftype, 0::pg_catalog.int4) i) as oftype,
+    -- One entry for each live column, in column order: what is compared, and
+    -- the same in words for the message. A type that is not PostgreSQL's own
+    -- is named with its schema (pg_temp for a temporary one): format_type
+    -- leaves the schema out for a type on the search_path, and the session's
+    -- temporary schema is always searched for types.
+    (select pg_catalog.array_agg(pg_catalog.format('%s:%s:%s:%s:%s'::pg_catalog.text, a.attname, a.atttypid, a.atttypmod, a.attcollation, a.attnotnull) order by a.attnum)
+     from pg_catalog.pg_attribute a
+     where a.attrelid ${EQ} c.oid and a.attnum operator(pg_catalog.>) 0::pg_catalog.int2 and not a.attisdropped)::pg_catalog.text[] as columns,
+    (select pg_catalog.array_agg(pg_catalog.format('%s %s%s%s'::pg_catalog.text, a.attname,
+              case when a.atttypid operator(pg_catalog.<) 16384::pg_catalog.oid then pg_catalog.format_type(a.atttypid, a.atttypmod)
+                   else (select i.identity from pg_catalog.pg_identify_object('pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid, a.atttypid, 0::pg_catalog.int4) i) end,
+              coalesce((select pg_catalog.format(' collate %I'::pg_catalog.text, l.collname) from pg_catalog.pg_collation l
+                        where l.oid ${EQ} a.attcollation and l.collname operator(pg_catalog.<>) 'default'::pg_catalog.name), ''::pg_catalog.text),
+              case when a.attnotnull then ' not null'::pg_catalog.text else ''::pg_catalog.text end) order by a.attnum)
+     from pg_catalog.pg_attribute a
+     where a.attrelid ${EQ} c.oid and a.attnum operator(pg_catalog.>) 0::pg_catalog.int2 and not a.attisdropped)::pg_catalog.text[] as columns_found,
+    -- Everything the table or one of its columns depends on, other than the
+    -- schema it is in. PostgreSQL's own types and collations leave no row here.
+    -- A table it inherits from is already counted as a parent above and is
+    -- not said twice.
+    (select pg_catalog.array_agg(pg_catalog.format('%s %s'::pg_catalog.text, i.type, i.identity))
+     from pg_catalog.pg_depend d, pg_catalog.pg_identify_object(d.refclassid, d.refobjid, d.refobjsubid) i
+     where d.classid ${EQ} 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid and d.objid ${EQ} c.oid
+       and not (d.objsubid ${EQ} 0::pg_catalog.int4 and d.refclassid ${EQ} 'pg_catalog.pg_namespace'::pg_catalog.regclass::pg_catalog.oid
+                and d.refobjid ${EQ} c.relnamespace)
+       and not (d.objsubid ${EQ} 0::pg_catalog.int4 and d.refclassid ${EQ} 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid
+                and exists (select 1 from pg_catalog.pg_inherits h where h.inhrelid ${EQ} c.oid and h.inhparent ${EQ} d.refobjid)))::pg_catalog.text[] as depends,
     exists (select 1 from pg_catalog.pg_index i
             where i.indrelid ${EQ} c.oid and i.indisprimary and i.indnatts ${EQ} 1::pg_catalog.int2
               and i.indkey[0] ${EQ} (select a.attnum from pg_catalog.pg_attribute a
@@ -128,6 +173,12 @@ const STRUCTURE = `
   from pg_catalog.pg_class c join pg_catalog.pg_roles r on r.oid ${EQ} c.relowner
   where c.oid ${EQ} pg_catalog.to_regclass('public.schema_migrations'::pg_catalog.text)`;
 const NOT_PLAIN = "the plain table the migrator keeps its records in";
+// The columns as the create table below makes them: name, oid of the type (25
+// is pg_catalog.text, 1184 pg_catalog.timestamptz; oids below 16384 are fixed
+// by PostgreSQL and no file can make a type under one), type modifier,
+// collation (100 is the default collation, 0 none) and not null.
+const COLUMNS = ["name:25:-1:100:t", "checksum:25:-1:100:t", "applied_at:1184:-1:0:t"];
+const COLUMNS_IN_WORDS = "name text not null, checksum text not null, applied_at timestamp with time zone not null";
 if (!url) {
   console.error("migrate: MIGRATION_DATABASE_URL is not set");
   process.exit(2);
@@ -180,6 +231,14 @@ const notPlain = (rows, oid, owner) => {
   // last child is gone. Children of any session count, temporary ones too.
   if (t.children > 0) found.push(`${t.children} table${t.children === 1 ? " inherits" : "s inherit"} from it`);
   if (t.parents > 0) found.push(`it inherits from ${t.parents} table${t.parents === 1 ? "" : "s"}`);
+  // What the table is, in full, not only what it must not have (review 11).
+  if (!t.untyped) found.push(`it is a typed table (of ${t.oftype})`);
+  const columns = t.columns ?? [];
+  if (columns.length !== COLUMNS.length || columns.some((c, i) => c !== COLUMNS[i])) {
+    found.push(`its columns are not ${COLUMNS_IN_WORDS}, as the migrator made them (found: ${(t.columns_found ?? []).join(", ") || "none"})`);
+  }
+  const depends = [...new Set(t.depends ?? [])].sort();
+  if (depends.length > 0) found.push(`it depends on ${depends.join(", ")}`);
   return found;
 };
 // For a file that ended the migrator's transaction: what is true now, read
@@ -210,6 +269,9 @@ try {
     throw new Error(`nothing applied: public.schema_migrations is not ${NOT_PLAIN} (${atStart.join("; ")}). Inspect the database before migrating`);
   }
   const recordsOid = table[0].oid;
+  // ONLY here is defence in depth (review 11, R11-4): the check above has
+  // already refused any table that inherits from this one, so no test tells
+  // this read with ONLY from the same read without it.
   const done = new Map(
     (await client.query("select name, checksum from only public.schema_migrations")).rows.map((r) => [r.name, r.checksum]),
   );
