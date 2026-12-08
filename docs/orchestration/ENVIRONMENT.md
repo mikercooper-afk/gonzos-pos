@@ -30,6 +30,8 @@ The migrator refuses to apply a file unless the current role owns public.sale an
 
 The migrator needs CREATE on schema public even for a run with nothing to apply.
 
+Mutants of a migration (run 15): a script copies db/migrations, changes one string in the copy, makes a database `zz_<slice>_<mutant>`, migrates it with `MIGRATIONS_DIR`, provisions the application login (the same login serves every database; set `DATABASE_URL` to the mutant's database), and runs `npx vitest run --exclude tests/migrator.db.test.ts`. About 12 s a mutant one at a time; 36 mutants and the control took about 8 minutes in the background while the reviewer worked in the same cluster under its own prefix. A test in tests/migrator.db.test.ts that sets a migration aside must set aside every later file with it: the migrator refuses a file that sorts before one already applied.
+
 ## Lightspeed
 
 Access is read-only and comes from the cloud environment, in one of two ways. Check both at the start of a run:

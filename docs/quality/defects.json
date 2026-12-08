@@ -236,8 +236,8 @@
   "severity": "medium",
   "summary": "Database accepts direct sales for inactive product, payment type or staff, and wrong-signed tenders; no audit event on direct posting",
   "found": "2026-12-08 review 3",
-  "status": "OPEN",
-  "evidence": ""
+  "status": "OPEN in part. Fixed in run 15 (commit 52ef738) and verified by review 13, ran as the application login: a sale for inactive staff, a line for an inactive product and a payment by an inactive payment type are refused when the row is inserted; wrong-signed payments are refused at close; every close or void writes one audit event in the same statement. Still open: the three inactive rules are not checked again at close (R13-1), and the audit event misstates or does not identify the sale (R13-2, R13-3)",
+  "evidence": "db/migrations/0007_sale_rules_inactive_signs_totals_dates_audit.sql, tests/v2c_sale_rules.db.test.ts, commit 52ef738"
  },
  {
   "id": "R3-6",
@@ -308,16 +308,16 @@
   "severity": "low",
   "summary": "A voided sale, and any open sale, can store invented totals",
   "found": "2026-12-08 review 4",
-  "status": "OPEN, with R3-5",
-  "evidence": ""
+  "status": "fixed in run 15 (commit 52ef738), verified by review 13 (ran): an open sale and a voided sale refuse any non-zero total",
+  "evidence": "db/migrations/0007_sale_rules_inactive_signs_totals_dates_audit.sql, tests/v2c_sale_rules.db.test.ts, commit 52ef738"
  },
  {
   "id": "N4",
   "severity": "low",
   "summary": "Direct posting accepts any created_at, sale_date, paid_at and audit occurred_at",
   "found": "2026-12-08 review 4",
-  "status": "OPEN, with R3-5",
-  "evidence": ""
+  "status": "OPEN in part. Run 15 (commit 52ef738), verified by review 13 (ran): a payment cannot be dated before its sale was opened and a sale cannot close before its opening or its last payment. Still open: no date is compared with the database clock, infinite timestamps are accepted, and the audit event of a closed sale takes the caller's sale date (R13-2)",
+  "evidence": "db/migrations/0007_sale_rules_inactive_signs_totals_dates_audit.sql, tests/v2c_sale_rules.db.test.ts, commit 52ef738"
  },
  {
   "id": "N5",
@@ -662,5 +662,53 @@
   "found": "2026-12-08 review 12 (mutants)",
   "status": "OPEN: (a) add the swap as a test; (b) a comment as for R11-4",
   "evidence": ""
+ },
+ {
+  "id": "R13-1",
+  "severity": "medium",
+  "summary": "The inactive staff, product and payment type rules of migration 0007 are checked only when the sale, line or payment is inserted. A SAVED sale opened before a deactivation closes after it, and for inactive staff lines and payments can still be added. Reproduced as the application login: one sale closed for inactive staff, inactive product and inactive payment type together. closeSale cannot produce this (one transaction); a direct post can, and so will parked sales",
+  "found": "2026-12-08 review 13",
+  "status": "OPEN: check all three again at close (and staff at line and payment insert), or decide with parked sales what Lightspeed does with a tab whose product or user was deactivated; test with a deactivation between the insert and the close",
+  "evidence": ""
+ },
+ {
+  "id": "R13-2",
+  "severity": "medium",
+  "summary": "The audit event of a closed sale is dated with the caller's sale_date and records no database clock time; a void is dated with now(). Reproduced: created_at -infinity, paid_at 1900, sale_date infinity closes, and the audit row says occurred_at infinity. The database now writes the caller's time itself",
+  "found": "2026-12-08 review 13",
+  "status": "OPEN: date both events by the database clock (or add the clock time beside the sale date), refuse infinite timestamps on sale and payment; with N4",
+  "evidence": ""
+ },
+ {
+  "id": "R13-3",
+  "severity": "medium",
+  "summary": "The audit event of a closed or voided sale does not identify the sale: no sale_id and no register_id in the detail. Two closes on two registers gave identical events but for the time; voids carry only a line count. The close detail is the shape closeSale wrote before; the void event is new",
+  "found": "2026-12-08 review 13",
+  "status": "OPEN: add sale_id and register_id to both events",
+  "evidence": ""
+ },
+ {
+  "id": "R13-4",
+  "severity": "low",
+  "summary": "Not new (grant of migration 0001): the application login can insert audit events of its own, and with R13-3 a forged sale.closed cannot be told from one the trigger wrote. Suppressing the trigger's event was not possible by any route review 13 tried",
+  "found": "2026-12-08 review 13",
+  "status": "OPEN: with R13-3, then decide whether sale events are written by a definer function and the application's insert grant on audit_event narrows",
+  "evidence": ""
+ },
+ {
+  "id": "R13-5",
+  "severity": "low",
+  "summary": "Pre-existing: closeSale's out_of_range limit (1e12) is not in the database. A direct line of quantity 2e15 thousandths closed with due 2.3e15 cents",
+  "found": "2026-12-08 review 13",
+  "status": "OPEN: range checks on quantity and amounts; with R3-11",
+  "evidence": ""
+ },
+ {
+  "id": "R13-6",
+  "severity": "low",
+  "summary": "Test gaps found by review 13 mutants M9 and M15 and by the builder's m23 and m19: no test failed when the sale date against created_at check was removed, or when a sale with due 0 was treated as a refund",
+  "found": "2026-12-08 review 13",
+  "status": "fixed in run 15 by tests only (commit 257bec2, added after review 13 and not seen by a reviewer): both mutants rerun and killed",
+  "evidence": "tests/v2c_sale_rules.db.test.ts: a sale with nothing due"
  }
 ]

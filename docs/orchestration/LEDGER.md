@@ -426,3 +426,55 @@ One entry per run. Real identities and measured results only.
   1. Check Lightspeed access (ENVIRONMENT.md) and record the result.
   2. V2c (R3-5 with N3 and N4): the database rules for sales. Review 12 found no high, so the migrator rounds stop here as run 13 decided. This is the first slice since run 6 that is about the product and not the migrator.
   3. R12-1 to R12-3 are in V3, at the front, as one small slice for a later run: attgenerated and attidentity in the column signature, a read of what the table's pg_attrdef rows depend on, review 12's file as a test, the swap test, the header corrected.
+
+## 2026-12-08, run 15 (ninth hourly run): V2c, review 3 finding R3-5 with review 4 findings N3 and N4
+
+- Worker: hourly scheduled session `session_01PiasTpPMbNsGYQ11HYqMqZ`. One builder. Branch `fix/v2c-database-sale-rules`, reviewed commit `52ef73844e28f69a7f5805dcfa9670caa52d000b`, then `257bec2d1e2f214f01651717dac9dbfc532b73c8` (two tests only, after the review).
+- Lightspeed access: none. `LS_PERSONAL_TOKEN` not set; the plain request to the store was refused by the workspace egress proxy with HTTP 403 (the host is not on the allowed list). Ninth hourly run without access. No parity row could be verified. Lightspeed's published help pages were read instead for the one question this slice turned on (docs/reference/2026-12-08-inactive-products.md): an inactive product cannot be sold; the pages do not say whether it can be returned or what happens to it on a parked sale.
+- Baseline before work, commit `6c95973` (develop): `npm ci`, `npm run typecheck` clean, `npm run migrate` 6 applied to an empty database, `node scripts/provision-app-login.mjs`, `npx vitest run` 303 passed, 0 failed (8 files, 42.7 s). PostgreSQL 16, Node 22.23.5.
+- Branches reviewed: `develop` and the last five fix branches (review 7 to review 11). All merged; no failures or reverts. No unreviewed fix was open; review 12's findings were deferred to V3 by run 14, so the top unblocked item was V2c.
+- Slice (backlog V2c). Tests first: tests/v2c_sale_rules.db.test.ts, 21 tests against the unchanged schema, 18 failed and 3 passed (the three that describe behaviour that was already right: a retired product can be returned, a refused close writes no event, closeSale ends with one event). Then migration 0007:
+  - R3-5: a sale cannot be inserted for inactive staff; a line that is not a return needs an active product; a payment needs an active payment type (new trigger function sale_payment_rules). At close, on a refund every payment is negative, and otherwise a negative payment must be cash, as closeSale's settle does. All refused with 23514, for the owner too.
+  - R3-5, audit: a new AFTER trigger (sale_audit_final, runs as the caller, not a definer function) writes sale.closed, sale.returned or sale.voided when a sale leaves SAVED. closeSale no longer writes the event; the detail of a close is the same four figures as before.
+  - N3: an open sale and a voided sale refuse any non-zero total.
+  - N4, in part: a payment cannot be dated before its sale was opened; a sale cannot close before its opening or its last payment. No date is compared with the database clock: the existing tests and closeSale pass fixed times in, some of them later than the clock at the time of this run, and a rule against the clock would have meant rewriting them. Stated in the migration header and left open.
+  - Not decided: closing behind one definer function. It stays an UPDATE by the application login.
+  - One existing test was changed, in its fixture and not in what it asserts: "migration 0006 itself is held to it" removed only 0006 from a copy of the migrations and put it back, which cannot work once a later file exists (the migrator refuses a file that sorts before an applied one). It now sets aside 0006 and every later file together. Review 13 was asked whether this weakened the test and said it did not, by reading.
+- Results at the reviewed commit `52ef738`: typecheck clean; 324 tests passed, 0 failed (9 files). At `257bec2`: 326 passed, 0 failed.
+- Mutation pass (builder) on migration 0007: each mutant a changed copy applied to its own database, then the suite less tests/migrator.db.test.ts (223 tests), one at a time in the background, control passed. 36 eligible, 34 killed, 2 survived: m19 (a sale with due 0 treated as a refund) and m23 (the sale date not compared with created_at). Both were missing tests, not equivalent. Two tests added (commit `257bec2`); control, m19 and m23 rerun: control passed 225, both killed. The other 34 were not run again. After the pass: 0 `zz_` databases, 0 `zz_` roles.
+- Claimed, under review at the time of the commit: that the database refuses for every role what closeSale refuses, and that every route to a closed or voided sale writes exactly one audit event.
+
+## 2026-12-08, review 13 (independent): APPROVE WITH FINDINGS
+
+- Reviewer: subagent `aeaf2c616d40084de`, launched by the run 15 session, new to the code, given the commit and the open findings and not the builder's mutants or results, worked in its own clone at /tmp/review13 with its own databases and roles (prefix rv13_). Reviewed commit `52ef73844e28f69a7f5805dcfa9670caa52d000b` against `6c95973`. About 7 minutes by the harness.
+- What it reported running: 7 migrations on a clean clone, 223 of 223 tests less the migrator file, then the migrator file 101 of 101; direct SQL as the application login against each claim; 22 mutants of its own; a diff of the restated function bodies against migrations 0005 and 0006.
+- R3-5 product, payment type, staff: fixed at insert, partly overall (R13-1), ran. R3-5 signs: fixed, ran (card by the commit's test; store credit and the due 0 case by its own SQL). R3-5 audit: one event for every close or void in the same statement, ran; partly for what the event says (R13-2, R13-3). N3: fixed, ran. N4: partly, and honestly stated, ran.
+- Tried and refused, all ran as the application login: delete on sale, line, payment and audit event; update on audit event; calling the two new functions; temporary table shadowing, session_replication_role, disabling the audit trigger; a write at repeatable read; insert as CLOSED or VOIDED; a second void or a close after a void; NULL status, due or paid_at. Two sales closed in one UPDATE gave exactly two events. All 11 functions pin the search_path; only sale_refuse_change_when_final is a definer function; no EXECUTE for PUBLIC on the new ones.
+- New findings:
+  - R13-1 (medium, ran): the three inactive rules are checked only at insert. A sale opened before the owner deactivated its staff member, its product and its payment type closed afterwards; for inactive staff, lines and payments could still be added.
+  - R13-2 (medium, ran): the audit event of a closed sale takes the caller's sale date. created_at -infinity, paid_at 1900, sale_date infinity closed, and the event is dated infinity. A void is dated by the clock, a close is not.
+  - R13-3 (medium, ran): the event does not identify the sale: no sale_id, no register_id. Two closes on two registers gave the same event but for the time.
+  - R13-4 (low, ran, not new): the application login can insert audit events of its own; with R13-3 a forged one cannot be told from a real one.
+  - R13-5 (low, ran, pre-existing): closeSale's range limit is not in the database.
+  - R13-6 (low, test gaps): its mutants M9 and M15 survived, the same two rules as the builder's m23 and m19.
+- closeSale against the new rules, by reading only: no input found where it now throws a raw database error, other than the deactivation race the migration header discloses.
+- Money arithmetic: the restated bodies differ from their predecessors only by the stated additions, by diff.
+- The changed migrator test: not weakened, by reading the diff and the passing run; it did not mutate the migrator.
+- Reviewer mutants: 22 eligible, 20 killed, 2 survived (R13-6).
+- Not checked by the reviewer: concurrent sessions (a payment insert against a close; the deactivation race); closeSale under fuzzed input or concurrency; mutants of the migrator, of record.ts or of the tests; owner-only routes; the wording of defects.json.
+- The reviewer reported 0 rv13_ databases and 0 roles left.
+
+## 2026-12-08, run 15 close
+
+- Merged `fix/v2c-database-sale-rules` into `develop` (merge `b7b1020`) after review 13. The merged code is the reviewed commit plus two tests (`257bec2`: tests/v2c_sale_rules.db.test.ts only, written for the two surviving mutants after the review, not seen by a reviewer). No migration, script or source file changed after the review. Review 13's findings R13-1 to R13-5 are NOT fixed in this run, so there is no unreviewed fix in `develop`. Pushed both.
+- Correction to this run's claim: "the database refuses what closeSale refuses" holds at the moment each row is inserted and not at close (R13-1); "exactly one audit event" holds for what the trigger writes, and the event does not yet say which sale or a time the caller did not choose (R13-2, R13-3, R13-4). Invariant 12 in CLAUDE.md already says the boundary is not to be called complete; that stands.
+- Defects: N3 closed. R3-5 and N4 open in part. Open after this run: 0 high, 6 medium, 16 low, 2 unknown; no critical.
+- Parity rows changed: none in status. Rows 3 and 10 carry a note (an inactive product cannot be sold; a retired product can be returned). 0 rows verified against Lightspeed; this run had no Lightspeed access.
+- Playbook: rule 12 changed (a rule that reads another row is checked again at close, and tested with a change in between).
+- Measured after the merge, `develop`: typecheck clean, 7 migrations on an empty database, 326 tests passed, 0 failed (9 files); npm audit 0 vulnerabilities.
+- Time: tests first, migration, 36 mutants (about 8 minutes, in the background during the review), review (about 7 minutes) and records took about 50 minutes.
+- Mike sent a two-word message during the run that could not be read ("uae thia"); the session asked what it meant and changed nothing because of it.
+- Next run should do first, in this order:
+  1. Check Lightspeed access (ENVIRONMENT.md) and record the result.
+  2. V2i: review 13 findings R13-1, R13-2, R13-3 as one small slice, test first, a new migration (never edit 0007). R13-1: at close, refuse inactive staff, any line that is not a return with an inactive product, any payment with an inactive type; refuse lines and payments on a sale whose staff member is inactive; each test deactivates between the insert and the close. Decide and record in ASSUMPTIONS.md what a parked sale does here, closest to Lightspeed (its help pages are silent; docs/reference/2026-12-08-inactive-products.md). R13-2: occurred_at of both events from the database clock, the sale date kept in the detail; refuse infinite timestamps. R13-3: sale_id and register_id in both events. Existing tests in tests/v2c_sale_rules.db.test.ts assert the event's date and detail and will need their expected values changed with the rule: say so in the ledger. New reviewer.
+  3. Then V3 (R12-1 to R12-3 first).
