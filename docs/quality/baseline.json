@@ -1,0 +1,16 @@
+{
+  "measured_at": "2026-12-08T06:05:00Z",
+  "environment": { "node": "22.23.5", "npm": "10.9.9", "postgres": "16.15", "vitest": "4.1.12" },
+  "commands": ["npm audit", "npx tsc --noEmit", "npm run migrate", "npx vitest run"],
+  "results": {
+    "npm_audit_vulnerabilities": 0,
+    "typecheck_errors": 0,
+    "migrations_applied": 1,
+    "test_files_passed": 3,
+    "tests_passed": 29,
+    "tests_failed": 0,
+    "tests_todo": 0
+  },
+  "unknown": ["branch coverage", "mutation score", "performance", "accessibility", "independent review", "CI on GitHub"],
+  "parity": { "rows": 27, "verified": 0 }
+}
