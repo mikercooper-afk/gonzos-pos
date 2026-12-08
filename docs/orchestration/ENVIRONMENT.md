@@ -1,0 +1,37 @@
+# Running a cycle in the cloud workspace
+
+Each hourly run starts in a fresh workspace. Nothing from the last run is on disk except what is in this repository.
+
+## Database
+
+PostgreSQL 16 binaries are normally at `/usr/lib/postgresql/16/bin`. If they are missing, install PostgreSQL 16 from the system package manager, or record the blocker in the ledger and work on slices that need no database. The server stops between turns, so start it at the top of each run:
+
+```
+mkdir -p /tmp/pg && chown postgres /tmp/pg
+su postgres -c "/usr/lib/postgresql/16/bin/initdb -D /tmp/pg/data -U postgres --auth=trust"      # first time only
+su postgres -c "/usr/lib/postgresql/16/bin/pg_ctl -D /tmp/pg/data -o '-p 55432 -c listen_addresses=127.0.0.1 -k /tmp/pg' -l /tmp/pg/log -w start"
+su postgres -c "psql -h 127.0.0.1 -p 55432 -U postgres -c \"alter user postgres password 'ci'\" -c 'create database gonzos_test'"
+```
+
+Then, with throwaway values that exist only in the workspace:
+
+```
+export MIGRATION_DATABASE_URL='postgres://postgres:ci@127.0.0.1:55432/gonzos_test?sslmode=disable'
+export APP_DB_USER=gonzos_app APP_DB_PASSWORD="$(head -c 18 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9')"
+export DATABASE_URL="postgres://$APP_DB_USER:$APP_DB_PASSWORD@127.0.0.1:55432/gonzos_test?sslmode=disable"
+npm ci && npm run typecheck && npm run migrate && node scripts/provision-app-login.mjs && npm test
+```
+
+Sales cannot be deleted, so the scratch database grows with every test run. It is disposable: it lives only in the workspace.
+
+## Lightspeed
+
+- `LS_PERSONAL_TOKEN` in the environment: read-only GET requests to `https://gonzosbar.retail.lightspeed.app/api/2.0/`. If it is not set, do not ask for it and do not look for it anywhere else.
+- A browser signed in to Lightspeed is usually not available to an unattended run. Never enter a password or submit a sign-in form.
+- Without either, work from `docs/reference/` and Lightspeed's published documentation, and mark parity rows as built, not verified.
+
+## Git
+
+- Work on a branch named for the slice. After independent review, merge it into `develop` and push `develop`. Never push to `main`.
+- GitHub pull requests may not be available from the workspace. A pushed branch plus the ledger entry is the record.
+- Branch deletion may be refused. Leave merged branches in place.

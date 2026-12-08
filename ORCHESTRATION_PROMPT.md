@@ -38,6 +38,7 @@ Next.js (App Router, TypeScript), native self-hosted PostgreSQL through server-o
 5. docs/orchestration/LEARNINGS.md (what worked and what failed)
 6. docs/orchestration/ASSUMPTIONS.md (choices made without asking, with reasons) and docs/parity/PARITY.md
 7. docs/quality/baseline.json and docs/quality/defects.json
+8. docs/orchestration/ENVIRONMENT.md (how to start the database and what is available in the workspace)
 
 Create any that are missing. Do not restart the project. Reconcile the current branches and open work before building.
 
@@ -58,7 +59,9 @@ Independent checks are done by separate subagents that did not write the code: f
 7. Compare against the baseline. Record killed and eligible mutants, test counts and any regression.
 8. Update the ledger, defects register, backlog, learnings and the parity matrix. Merge the reviewed slice into `develop`.
 9. Improve the PLAYBOOK: add, change or remove one rule, citing this run's evidence.
-10. Push the branch. Write what the next run should do first.
+10. Push the branch and `develop`. Write what the next run should do first.
+
+If a review finds defects, fix them and have a different reviewer check the fix before starting anything new. A slice with an unreviewed fix is not done.
 
 ## Quality areas to cover over time
 
