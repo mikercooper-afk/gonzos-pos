@@ -1,5 +1,5 @@
 {
-  "measured_at": "2026-12-08 run 12 (hourly), commit 3651924 (merge of 9652397021ea927358595a325eb738c692b47003 into develop)",
+  "measured_at": "2026-12-08 run 13 (hourly), commit 635da87 (merge of f6df2de761c173ebd291d62d2c8b57e36a2b9456 into develop)",
   "environment": {
     "node": "22.23.5",
     "npm": "10.9.9",
@@ -13,11 +13,11 @@
     "npx vitest run"
   ],
   "results": {
-    "npm_audit_vulnerabilities": "unknown (not re-run in run 12; 0 when last measured)",
+    "npm_audit_vulnerabilities": "unknown (not re-run in run 13; 0 when last measured)",
     "typecheck_errors": 0,
     "migrations_applied": 6,
     "test_files_passed": 8,
-    "tests_passed": 271,
+    "tests_passed": 285,
     "tests_failed": 0,
     "tests_todo": 0
   },
@@ -87,6 +87,20 @@
       "scope": "scripts/migrate.mjs review 9 fixes, review 10 (reviewer)",
       "eligible": 9,
       "killed": 9
+    },
+    {
+      "scope": "scripts/migrate.mjs review 10 fixes, run 13 (builder)",
+      "eligible": 23,
+      "killed": 22,
+      "survived": 1,
+      "note": "1 redundant layer (the list at the start read without ONLY: the structure check refuses any inheritance before the list is read, R11-4). A first batch of 24 had 7 survivors: 1 led to a new test (two parents), 4 to two new tests (one read failing alone, by a lock timeout), 1 to removed code (a try around client.end that never caught anything), 1 is the redundant layer"
+    },
+    {
+      "scope": "scripts/migrate.mjs review 10 fixes, review 11 (reviewer)",
+      "eligible": 8,
+      "killed": 7,
+      "survived": 1,
+      "note": "the same redundant layer"
     }
   ],
   "unknown": [
@@ -113,7 +127,7 @@
         "low": 5
       }
     },
-    "re_review_of_fixes": "run 6 reviewed by review 4; run 7 by review 5; run 8 by review 6; run 10 by review 8; run 11 by review 9",
+    "re_review_of_fixes": "run 6 reviewed by review 4; run 7 by review 5; run 8 by review 6; run 10 by review 8; run 11 by review 9; run 12 by review 10; run 13 by review 11",
     "review_2": {
       "commit": "2c8a6ad6caa128e654c05839772fa37709b0310a",
       "verdict": "APPROVE WITH FINDINGS",
@@ -224,13 +238,46 @@
         "killed": 14,
         "survived_equivalent_or_contrived": 2
       }
+    },
+    "review_10": {
+      "commit": "9652397021ea927358595a325eb738c692b47003",
+      "reviewer": "a1e05567c934ddcbe",
+      "verdict": "APPROVE WITH FINDINGS",
+      "findings": {
+        "critical": 0,
+        "high": 0,
+        "medium": 1,
+        "low": 2,
+        "unknown": 1
+      },
+      "reviewer_mutants": {
+        "eligible": 9,
+        "killed": 9
+      }
+    },
+    "review_11": {
+      "commit": "f6df2de761c173ebd291d62d2c8b57e36a2b9456",
+      "reviewer": "aafc7b3fef9b7edd5",
+      "verdict": "APPROVE WITH FINDINGS",
+      "findings": {
+        "critical": 0,
+        "high": 2,
+        "medium": 0,
+        "low": 2
+      },
+      "reviewer_mutants": {
+        "eligible": 8,
+        "killed": 7,
+        "survived_equivalent_or_contrived": 1
+      }
     }
   },
   "open_defects": {
+    "high": 2,
+    "medium": 2,
+    "low": 14,
     "unknown": 2,
-    "medium": 3,
-    "low": 13,
-    "note": "counted from defects.json entries whose status starts with OPEN (case-insensitive); no critical or high is open"
+    "note": "counted from defects.json entries whose status starts with OPEN (case-insensitive); no critical is open; 2 high are open (R11-1, R11-2: hostile migration file routes, not regressions)"
   },
-  "lightspeed_access": "none in run 11 (no token; the workspace egress proxy refused the store host with HTTP 403, curl code 000)"
+  "lightspeed_access": "none in run 13 (no token; the plain request to the store got no HTTP response, curl code 000)"
 }
