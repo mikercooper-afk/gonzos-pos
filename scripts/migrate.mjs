@@ -27,8 +27,10 @@
 //
 // 6. public.schema_migrations is the plain table the migrator takes it for
 //    (review 9, R9-1): an ordinary permanent table, the same one the run
-//    started with, with no row level security, rule or trigger, and name as
-//    its primary key. Checked at every start before the list of applied files
+//    started with, with no row level security, rule or trigger, name as its
+//    primary key, and no table that inherits from it or that it inherits from
+//    (review 10, R10-1). The record and the list of applied files are read
+//    with ONLY, so a child's rows are never read as records. Checked at every start before the list of applied files
 //    is read from it; before each file, where it must also be owned by the
 //    migrating role; inside the file's transaction after the record is read
 //    back; and after the commit. A record read back by the session that wrote
@@ -43,7 +45,8 @@
 //   in a file, also followed by an error; work deferred to commit; a hostile
 //   operator on the search_path; a function in pg_catalog; a rule or trigger
 //   on public.schema_migrations), and check 6 against the two review 9 found
-//   (row level security; a view in its place). Whether other routes exist is
+//   (row level security; a view in its place) and the one review 10 found (a
+//   temporary inheritance child). Whether other routes exist is
 //   for a reviewer to say; see docs/quality/defects.json.
 // - Check 6 looks at the table, not at its rows. A file that deletes or changes
 //   the records of earlier files is not detected here; the next run then fails
@@ -54,6 +57,10 @@
 //   that table (review 8, R8-4). No check made while the migrator runs can see
 //   that. Only the next start reports it (check 0), so what a file does is
 //   still for a person to review before it is applied.
+// - A session lost after a file's commit is reported as an applied file whose
+//   record could not be read (review 10, R10-4). A session lost before the
+//   commit is reported as the connection error alone; PostgreSQL rolls such a
+//   transaction back, but the migrator does not reconnect to say so.
 // - A file run by a superuser can also do harm that no check here looks for.
 //
 // MIGRATIONS_DIR points the migrator at another directory. It exists for
@@ -101,7 +108,10 @@ const MY_TRANSACTION = "select pg_catalog.pg_current_xact_id_if_assigned()::pg_c
 // What became of a transaction id: committed, aborted or in progress.
 const FATE = "select pg_catalog.pg_xact_status($1::pg_catalog.xid8) as fate";
 // The record of one file, as stored.
-const RECORD = `select m.checksum::pg_catalog.text as checksum from public.schema_migrations m where m.name ${EQ} $1::pg_catalog.text`;
+// ONLY: without it the select also reads every table that inherits from this
+// one, and a temporary child is read by the session that made it and by no
+// other (review 10, R10-1).
+const RECORD = `select m.checksum::pg_catalog.text as checksum from only public.schema_migrations m where m.name ${EQ} $1::pg_catalog.text`;
 // What public.schema_migrations is, from the catalog (check 6). No row when
 // nothing of that name exists.
 const STRUCTURE = `
@@ -109,6 +119,8 @@ const STRUCTURE = `
     r.rolname::pg_catalog.text as owner, current_user::pg_catalog.text as me, c.relrowsecurity as rls,
     (select pg_catalog.count(*) from pg_catalog.pg_rewrite w where w.ev_class ${EQ} c.oid)::pg_catalog.int4 as rules,
     (select pg_catalog.count(*) from pg_catalog.pg_trigger t where t.tgrelid ${EQ} c.oid)::pg_catalog.int4 as triggers,
+    (select pg_catalog.count(*) from pg_catalog.pg_inherits h where h.inhparent ${EQ} c.oid)::pg_catalog.int4 as children,
+    (select pg_catalog.count(*) from pg_catalog.pg_inherits h where h.inhrelid ${EQ} c.oid)::pg_catalog.int4 as parents,
     exists (select 1 from pg_catalog.pg_index i
             where i.indrelid ${EQ} c.oid and i.indisprimary and i.indnatts ${EQ} 1::pg_catalog.int2
               and i.indkey[0] ${EQ} (select a.attnum from pg_catalog.pg_attribute a
@@ -128,6 +140,11 @@ try {
   console.error(`migrate: cannot connect to the database (${e.code ?? "error"})`);
   process.exit(1);
 }
+// Without a listener a session ended by the server is an unhandled error event
+// and node exits with a stack trace, whatever the migrator knew by then (review
+// 10, R10-4). With one, the query that was running, and every later one, is
+// rejected, and the code below says what it can.
+client.on("error", () => {});
 let applied = 0;
 // A guard query outside a file's transaction: its own short transaction with
 // the search_path forced.
@@ -159,6 +176,10 @@ const notPlain = (rows, oid, owner) => {
   if (t.rules > 0) found.push(`it has ${t.rules} rule${t.rules === 1 ? "" : "s"}`);
   if (t.triggers > 0) found.push(`it has ${t.triggers} trigger${t.triggers === 1 ? "" : "s"}`);
   if (!t.keyed) found.push("name is not its primary key");
+  // pg_inherits itself, not pg_class.relhassubclass, which stays true after the
+  // last child is gone. Children of any session count, temporary ones too.
+  if (t.children > 0) found.push(`${t.children} table${t.children === 1 ? " inherits" : "s inherit"} from it`);
+  if (t.parents > 0) found.push(`it inherits from ${t.parents} table${t.parents === 1 ? "" : "s"}`);
   return found;
 };
 // For a file that ended the migrator's transaction: what is true now, read
@@ -190,7 +211,7 @@ try {
   }
   const recordsOid = table[0].oid;
   const done = new Map(
-    (await client.query("select name, checksum from public.schema_migrations")).rows.map((r) => [r.name, r.checksum]),
+    (await client.query("select name, checksum from only public.schema_migrations")).rows.map((r) => [r.name, r.checksum]),
   );
   const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
   for (const name of done.keys()) {
@@ -319,17 +340,36 @@ try {
     // table that is no longer plain, or a routine left open (check 0 then
     // stops every later run, and check 6 does the same for the table).
     // The table may not even be readable any more (dropped at the commit).
+    // Or the session itself may be gone. Each of the three reads is tried by
+    // itself, so that one that fails still leaves "IS applied" and the others
+    // to be said (review 10, R10-4).
     let stored = [];
     let unreadable = "";
     try {
+      // Work at the commit can leave the session in another role. The reads
+      // are about what the next run will find, so they are made as the role
+      // this run started as, and so is the next file (review 10, R10-3).
+      await client.query("reset role");
       stored = await guarded(RECORD, [name]);
     } catch (e) {
       unreadable = e.message;
     }
     const recorded = isMine(stored, checksum);
-    const changed = notPlain(await guarded(STRUCTURE), recordsOid, me);
-    const open = checked ? openToPublic(await guarded(OPEN_TO_PUBLIC)) : [];
-    if (!recorded || changed.length > 0 || open.length > 0) {
+    let changed = [];
+    let unchecked = "";
+    try {
+      changed = notPlain(await guarded(STRUCTURE), recordsOid, me);
+    } catch (e) {
+      unchecked = e.message;
+    }
+    let open = [];
+    let unlisted = "";
+    try {
+      if (checked) open = openToPublic(await guarded(OPEN_TO_PUBLIC));
+    } catch (e) {
+      unlisted = e.message;
+    }
+    if (!recorded || changed.length > 0 || open.length > 0 || unchecked || unlisted) {
       throw new Error(
         `migration ${name} IS applied`
         + (recorded
@@ -340,10 +380,12 @@ try {
             ? ", but its record is NOT in public.schema_migrations, so the next run would try to apply the file again"
             : ", but its record in public.schema_migrations is not the one the migrator wrote (it has another checksum), so the next run will refuse the file as changed")
         + (changed.length > 0 ? `, and public.schema_migrations is no longer ${NOT_PLAIN} (${changed.join("; ")}), so a later run or another session may not read what this one reads` : "")
+        + (unchecked ? `, and what public.schema_migrations is could not be read (${unchecked})` : "")
         + (open.length > 0 ? `, and its commit left ${open.join(", ")} executable by PUBLIC` : "")
+        + (unlisted ? `, and what is executable by PUBLIC could not be read (${unlisted})` : "")
         + " (work deferred to the commit runs after the checks)."
         + (open.length > 0 ? " Revoke it as the owning role; the migrator refuses to run until then." : "")
-        + (recorded && changed.length === 0 ? "" : " Inspect the database before migrating again"),
+        + (recorded && changed.length === 0 && !unchecked && !unlisted ? "" : " Inspect the database before migrating again"),
       );
     }
     applied += 1;

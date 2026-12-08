@@ -1,4 +1,4 @@
-// The migrator's guards (reviews 5, 6, 7, 8 and 9, 8 December 2026).
+// The migrator's guards (reviews 5, 6, 7, 8, 9 and 10, 8 December 2026).
 //
 // The default that keeps new functions from PUBLIC (migration 0006) is stored
 // per database for the role that ran it. Review 5 (F2): a file run by another
@@ -1226,5 +1226,284 @@ describe("after the commit, a changed record is told from a missing one (review 
     const again = await migrate(urlFor(db, ownerRole), dir);
     expect(again.code).toBe(1);
     expect(again.err).toMatch(/9001_rerecord\.sql changed after it was applied/);
+  });
+});
+
+// Review 10 (R10-1): the structure check of run 12 listed what the table must
+// be and did not ask what `select ... from public.schema_migrations` reads. With
+// table inheritance that select also reads every child, and a temporary child
+// is read by the session that made it and by no other.
+const inheritance = async (db: string): Promise<{ children: number; parents: number }> =>
+  (await query(urlFor(db), `
+    select (select count(*) from pg_inherits h where h.inhparent = to_regclass('public.schema_migrations'))::int as children,
+           (select count(*) from pg_inherits h where h.inhrelid = to_regclass('public.schema_migrations'))::int as parents`)).rows[0];
+// Work that runs at the commit itself, after every check inside the transaction.
+const atTheCommit = (body: string): string =>
+  "create table public.zz_a (n int);\ncreate table public.zz_b (n int);\n"
+  + "create function public.zz_again() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin set constraints all deferred; insert into public.zz_b values (1); return null; end $$;\n"
+  + `create function public.zz_change() returns trigger language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin ${body} return null; end $$;\n`
+  + "create constraint trigger zz_ca after insert on public.zz_a deferrable initially deferred for each row execute function public.zz_again();\n"
+  + "create constraint trigger zz_cb after insert on public.zz_b deferrable initially deferred for each row execute function public.zz_change();\n"
+  + "insert into public.zz_a values (1);\n";
+
+describe("a record in an inheritance child is not a record in the table (review 10, R10-1)", () => {
+  const refused = async (db: string, dir: string, file: string, why: RegExp): Promise<Run> => {
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toContain(`${file} not applied`);
+    expect(r.err).toMatch(NOT_PLAIN);
+    expect(r.err).toMatch(why);
+    expect(r.err).toMatch(/The file is rolled back/);
+    expect(r.err).not.toMatch(/IS applied/);
+    // The truth the message has to match, as the next run would read it.
+    expect(await appliedAsOwner(db)).toHaveLength(fileCount);
+    expect(await appliedAsOwner(db)).not.toContain(file);
+    expect(await tableExists(db, "zz_plain")).toBe(false);
+    expect(await tableExists(db, "zz_child")).toBe(false);
+    expect(await inheritance(db)).toEqual({ children: 0, parents: 0 });
+    expect(await recordTable(db)).toEqual({ ...PLAIN, owner: ownerRole });
+    rmSync(join(dir, file));
+    const again = await migrate(urlFor(db, ownerRole), dir);
+    expect([again.code, again.out.trim(), again.err]).toEqual([0, `migrate: 0 applied, ${fileCount} already in place`, ""]);
+    return r;
+  };
+
+  test("review 10 file: a temporary child made at the commit, with the file's record moved into it", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_hide.sql"), atTheCommit(
+      "create temporary table zz_hide () inherits (public.schema_migrations); "
+      + "insert into zz_hide select * from only public.schema_migrations where name = '9001_hide.sql'; "
+      + "delete from only public.schema_migrations where name = '9001_hide.sql';"));
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toContain("9001_hide.sql IS applied, but its record is NOT in public.schema_migrations, so the next run would try to apply the file again");
+    expect(r.err).toMatch(/public\.schema_migrations is no longer the plain table/);
+    expect(r.err).toMatch(/1 table inherits from it/);
+    expect(r.err).not.toMatch(/IS applied and recorded/);
+    expect(r.err).toMatch(/Inspect the database before migrating again/);
+    // The truth the message has to match, read from a second connection as the
+    // role the next run would use.
+    expect(await appliedAsOwner(db)).toHaveLength(fileCount);
+    expect(await appliedAsOwner(db)).not.toContain("9001_hide.sql");
+    expect(await tableExists(db, "zz_a")).toBe(true);
+    // The temporary child ended with the migrator's session.
+    expect(await inheritance(db)).toEqual({ children: 0, parents: 0 });
+    const again = await migrate(urlFor(db, ownerRole), dir);
+    expect(again.code).toBe(1);
+    // The next run does try the file again, and fails on the first thing it made.
+    expect(again.err).toMatch(/relation "zz_a" already exists/);
+  });
+
+  test("a permanent child made inside the file is refused and rolled back", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_child.sql"),
+      "create table public.zz_plain (n int);\ncreate table public.zz_child () inherits (public.schema_migrations);\n");
+    await refused(db, dir, "9001_child.sql", /\(1 table inherits from it\)/);
+  });
+
+  test("a temporary child made inside the file is refused and rolled back", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_temp.sql"),
+      "create table public.zz_plain (n int);\ncreate temporary table zz_mine () inherits (public.schema_migrations);\n");
+    await refused(db, dir, "9001_temp.sql", /\(1 table inherits from it\)/);
+  });
+
+  test("two children are counted as two", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_two.sql"),
+      "create table public.zz_plain (n int);\ncreate table public.zz_child () inherits (public.schema_migrations);\n"
+      + "create temporary table zz_mine () inherits (public.schema_migrations);\n");
+    await refused(db, dir, "9001_two.sql", /\(2 tables inherit from it\)/);
+  });
+
+  test("a child that holds a second row under the file's own name: the record is read from the table only, and the child is what is refused", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_twice.sql"),
+      "create table public.zz_plain (n int);\ncreate table public.zz_child () inherits (public.schema_migrations);\n"
+      + "insert into public.zz_child (name, checksum) values ('9001_twice.sql', 'not the checksum');\n");
+    const r = await refused(db, dir, "9001_twice.sql", /\(1 table inherits from it\)/);
+    expect(r.err).not.toMatch(/its record was not stored/);
+  });
+
+  test("the record table made a child of another table is refused: dropping the parent would take it along", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_parent.sql"),
+      "create table public.zz_plain (n int);\ncreate table public.zz_child (name text, checksum text, applied_at timestamptz);\n"
+      + "alter table public.schema_migrations inherit public.zz_child;\n");
+    await refused(db, dir, "9001_parent.sql", /\(it inherits from 1 table\)/);
+  });
+
+  test("two parents are counted as two", async () => {
+    const { db, dir } = await scratch();
+    writeFileSync(join(dir, "9001_parents.sql"),
+      "create table public.zz_plain (n int);\ncreate table public.zz_child (name text, checksum text, applied_at timestamptz);\n"
+      + "create table public.zz_other (name text);\n"
+      + "alter table public.schema_migrations inherit public.zz_child;\nalter table public.schema_migrations inherit public.zz_other;\n");
+    await refused(db, dir, "9001_parents.sql", /\(it inherits from 2 tables\)/);
+  });
+
+  test("a child made by hand before the run: nothing is applied, even with nothing to apply, and its rows are not read as records", async () => {
+    const { db, dir } = await scratch();
+    await query(urlFor(db, ownerRole), "create table public.zz_child () inherits (public.schema_migrations)");
+    // A row for a file that does not exist: read without ONLY it would be
+    // reported as an applied migration missing from the directory.
+    await query(urlFor(db, ownerRole), "insert into public.zz_child (name, checksum) values ('0000_ghost.sql', 'x')");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toMatch(/nothing applied: public\.schema_migrations is not the plain table/);
+    expect(r.err).toMatch(/\(1 table inherits from it\)/);
+    expect(r.err).not.toMatch(/0000_ghost/);
+    writeFileSync(join(dir, "9001_never.sql"), "select 1/0;\n");
+    const withFile = await migrate(urlFor(db, ownerRole), dir);
+    expect(withFile.code).toBe(1);
+    expect(withFile.err).toMatch(/nothing applied/);
+    expect(withFile.err).not.toMatch(/division by zero/);
+    rmSync(join(dir, "9001_never.sql"));
+    await query(urlFor(db, ownerRole), "drop table public.zz_child");
+    const again = await migrate(urlFor(db, ownerRole), dir);
+    expect([again.code, again.out.trim(), again.err]).toEqual([0, `migrate: 0 applied, ${fileCount} already in place`, ""]);
+  });
+});
+
+describe("the reads after the commit are made as the role the run started as (review 10, R10-3)", () => {
+  test("work at the commit that leaves the session in a role with no right to the record table: the record is stored, and that is what is said", async () => {
+    const { db, dir } = await scratch();
+    await query(urlFor(db), `revoke all on public.schema_migrations from ${otherRole}`);
+    writeFileSync(join(dir, "9001_role.sql"), atTheCommit(`set role ${otherRole};`));
+    writeFileSync(join(dir, "9002_table.sql"), "create table public.zz_second (n int);\n");
+    const r = await migrate(urlFor(db, ownerRole), dir);
+    expect([r.code, r.out.trim(), r.err]).toEqual([0, `migrate: 2 applied, ${fileCount} already in place`, ""]);
+    // The truth the message has to match.
+    expect((await appliedAsOwner(db)).slice(-2)).toEqual(["9001_role.sql", "9002_table.sql"]);
+    // The second file ran as the owner, not as the role the first one left.
+    expect((await query(urlFor(db), "select relowner::regrole::text as owner from pg_class where relname = 'zz_second'")).rows).toEqual([{ owner: ownerRole }]);
+    const again = await migrate(urlFor(db, ownerRole), dir);
+    expect([again.code, again.out.trim(), again.err]).toEqual([0, `migrate: 0 applied, ${fileCount + 2} already in place`, ""]);
+  });
+
+  test("a member login that runs as the owner by a connection option stays the owner after such a file", async () => {
+    const { db, dir } = await scratch();
+    await query(urlFor(db), `revoke all on public.schema_migrations from ${otherRole}`);
+    writeFileSync(join(dir, "9001_role.sql"), atTheCommit(`set role ${otherRole};`));
+    const r = await migrate(urlFor(db, memberRole, ownerRole), dir);
+    expect([r.code, r.out.trim(), r.err]).toEqual([0, `migrate: 1 applied, ${fileCount} already in place`, ""]);
+    expect(await appliedAsOwner(db)).toContain("9001_role.sql");
+  });
+});
+
+describe("a connection lost after the commit is still reported as an applied file (review 10, R10-4)", () => {
+  const waitFor = async (db: string, what: string, sql: string, params: unknown[] = []): Promise<Record<string, unknown>> => {
+    for (let i = 0; i < 200; i += 1) {
+      const rows = (await query(urlFor(db), sql, params)).rows;
+      if (rows.length > 0) return rows[0];
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`did not see ${what} within 10 s`);
+  };
+
+  // The file holds a share lock on a table and then waits for the test, so the
+  // test can queue an exclusive lock on it that is granted at the migrator's
+  // commit. The first read after the commit that needs the table then waits on
+  // the test, and that is where the migrator's session is ended.
+  // "ended": the test ends the migrator's session while it waits. "timeout":
+  // the file leaves a lock timeout behind, so only the read that waits fails
+  // and the session lives on to make the reads after it.
+  const lostAt = async (table: string, how: "ended" | "timeout" = "ended"): Promise<{ db: string; r: Run }> => {
+    const { db, dir } = await scratch();
+    const key = 7265002;
+    writeFileSync(join(dir, "9001_lost.sql"),
+      `create table public.zz_a (n int);\nlock table ${table} in access share mode;\n`
+      + `select pg_catalog.pg_advisory_xact_lock(${key});\n`
+      + (how === "timeout" ? "set lock_timeout = 300;\n" : ""));
+    const gate = new pg.Client({ connectionString: urlFor(db) });
+    const locker = new pg.Client({ connectionString: urlFor(db) });
+    await gate.connect();
+    await locker.connect();
+    // Once an exclusive lock on pg_proc is queued, a session that has to look a
+    // function up waits behind it. So the gate asks its question once before,
+    // which leaves what it needs in that session's cache, and lets go of the
+    // advisory lock by ending its session, which needs no function.
+    const queued = "select 1 from pg_locks l where l.pid = $1 and l.locktype = 'relation' and l.mode = 'AccessExclusiveLock' and not l.granted";
+    let gateOpen = true;
+    try {
+      await gate.query(queued, [0]);
+      await gate.query("select pg_advisory_lock($1)", [key]);
+      const run = migrate(urlFor(db, ownerRole), dir);
+      const waiting = await waitFor(db, "the migrator waiting on the gate",
+        "select a.pid from pg_stat_activity a join pg_locks l on l.pid = a.pid where a.datname = current_database() and a.usename = $1 and l.locktype = 'advisory' and not l.granted", [ownerRole]);
+      await locker.query("begin");
+      const locked = locker.query(`lock table ${table} in access exclusive mode`);
+      for (let i = 0; (await gate.query(queued, [(locker as unknown as { processID: number }).processID])).rows.length === 0; i += 1) {
+        if (i === 200) throw new Error("did not see the exclusive lock queued within 10 s");
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      await gate.end();
+      gateOpen = false;
+      await locked;
+      if (how === "ended") {
+        await waitFor(db, "the migrator waiting for its read after the commit",
+          "select 1 from pg_locks l where l.pid = $1 and l.locktype = 'relation' and not l.granted", [waiting.pid]);
+        await query(urlFor(db), "select pg_terminate_backend($1)", [waiting.pid]);
+      }
+      const r = await run;
+      await locker.query("rollback");
+      return { db, r };
+    } finally {
+      if (gateOpen) await gate.end();
+      await locker.end();
+    }
+  };
+  const oneLineSayingApplied = (r: Run): void => {
+    expect(r.code).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.err).toMatch(/^migrate: migration 9001_lost\.sql IS applied/);
+    expect(r.err).toMatch(/Inspect the database before migrating again/);
+    // One line from the migrator, not the stack trace of an unhandled error.
+    expect(r.err.trim().split("\n")).toHaveLength(1);
+  };
+
+  test("the session is ended while the record is read back: IS applied, with each thing that could not be read, and no stack trace", async () => {
+    const { db, r } = await lostAt("public.schema_migrations");
+    oneLineSayingApplied(r);
+    expect(r.err).toContain("9001_lost.sql IS applied, but its record cannot be read from public.schema_migrations");
+    expect(r.err).toMatch(/, and what public\.schema_migrations is could not be read \(/);
+    expect(r.err).toMatch(/, and what is executable by PUBLIC could not be read \(/);
+    expect(r.err).not.toMatch(/and recorded/);
+    // The truth the message has to match: the file is applied, and in this
+    // case recorded too, which the migrator could not find out.
+    expect(await tableExists(db, "zz_a")).toBe(true);
+    expect(await appliedAsOwner(db)).toContain("9001_lost.sql");
+  });
+
+  test("the session is ended after the record was read, while the table is checked: applied and recorded, and not counted as a clean run", async () => {
+    // The record is read with ONLY and does not need pg_inherits; the check of
+    // what the table is does.
+    const { db, r } = await lostAt("pg_catalog.pg_inherits");
+    oneLineSayingApplied(r);
+    expect(r.err).toContain("9001_lost.sql IS applied and recorded, and what public.schema_migrations is could not be read (");
+    expect(r.err).toMatch(/, and what is executable by PUBLIC could not be read \(/);
+    expect(r.err).not.toMatch(/cannot be read from public\.schema_migrations/);
+    expect(r.err).not.toMatch(/no longer the plain table/);
+    expect(await tableExists(db, "zz_a")).toBe(true);
+    expect(await appliedAsOwner(db)).toContain("9001_lost.sql");
+  });
+
+  test("only the check of the table fails (a lock timeout): recorded, what is executable by PUBLIC is still read, and the run is not clean", async () => {
+    const { db, r } = await lostAt("pg_catalog.pg_inherits", "timeout");
+    oneLineSayingApplied(r);
+    expect(r.err).toContain("9001_lost.sql IS applied and recorded, and what public.schema_migrations is could not be read (canceling statement due to lock timeout) (work deferred");
+    expect(r.err).not.toMatch(/executable by PUBLIC/);
+    expect(await appliedAsOwner(db)).toContain("9001_lost.sql");
+  });
+
+  test("only the read of what PUBLIC may execute fails (a lock timeout): recorded, the table checked, and the run is not clean", async () => {
+    const { db, r } = await lostAt("pg_catalog.pg_proc", "timeout");
+    oneLineSayingApplied(r);
+    expect(r.err).toContain("9001_lost.sql IS applied and recorded, and what is executable by PUBLIC could not be read (canceling statement due to lock timeout) (work deferred");
+    expect(r.err).not.toMatch(/what public\.schema_migrations is could not be read/);
+    expect(await appliedAsOwner(db)).toContain("9001_lost.sql");
   });
 });
