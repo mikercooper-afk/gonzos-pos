@@ -258,3 +258,45 @@ One entry per run. Real identities and measured results only.
   1. Check Lightspeed access (ENVIRONMENT.md) and record the result.
   2. V2e, test first, one small slice: R8-1 (rowCount 1 or read the row back before COMMIT), R8-2 (transaction id compared in the catch path), R8-3 (read public.schema_migrations before wording "not recorded"), R8-4 (header), R8-6 (dead assertion; find why scratch databases stay behind when four copies of the migrator tests run at once; explicit afterAll timeout), and tests for the two surviving mutant pairs. Mutation pass one copy at a time or with a count of `zz_` databases afterwards. New reviewer.
   3. Only then V2c (R3-5 with N3 and N4). The migrator has now had five fix rounds; after V2e, if the next review finds only low findings again, record them and move to V2c rather than a sixth round first.
+
+## 2026-12-08, run 11 (fifth hourly run): review 8 findings R8-1 to R8-4 and R8-6
+
+- Worker: hourly scheduled session `session_01PiasTtnKpz6Ue4X1rarztg`. One builder. Branch `fix/review-8-migrator-record-and-messages`, commit `b32c4036d0e58cc21cf4765c44e31fb3665a0669`.
+- Lightspeed access: none. `LS_PERSONAL_TOKEN` not set; the plain request to the store got no HTTP response (curl code 000), and the workspace egress proxy reported that it refused the host with HTTP 403. Fifth hourly run without access. No parity row could be verified. Nothing in this slice depended on Lightspeed behaviour.
+- Baseline before work, commit `2110378`: `npm ci`, `npm run typecheck` clean, `npm run migrate` 6 applied to an empty database, `node scripts/provision-app-login.mjs`, `npm test` 237 passed, 0 failed (8 files). PostgreSQL 16, Node 22.23.5.
+- Branches reviewed: `develop` and the five fix branches (review 3 to review 7). All merged; no failures or reverts. Open work was review 8's findings (backlog V2e), so nothing new was started.
+- Measured first (R8-6), on the parent commit with the cluster at its default settings: one copy of tests/migrator.db.test.ts, 35 passed in 13 s, nothing left behind. Four copies at once: all 140 tests passed, two of the four runs failed with "Hook timed out in 10000ms" in afterAll, and 1 `zz_` database and 6 `zz_` roles were left. Cause established: the cleanup hook was cut off at vitest's default.
+- Slice (backlog V2e). Tests first: 12 new tests run against the unchanged migrator, 9 failed and 3 passed (an ordinary failure, and the two operator tests, which cover behaviour that was already right and only a pair of mutants breaks). One test was rewritten before the fix because its fixture was wrong (a rule that recursed); a 13th test (a deferred trigger that removes the record) was added with the fix.
+  - R8-1: after the record is inserted and deferred triggers are made to run, the record is read back (this name, this checksum, one row); otherwise "not applied" and a rollback. It is read back again after the commit; a record gone by then is reported as applied and not recorded, exit 1.
+  - R8-2: a savepoint under a random name is taken before the file. On an error the migrator rolls back to it and compares the transaction id; if the savepoint or the transaction is gone, the message carries the error, whether the migrator's transaction was committed (`pg_xact_status`), whether a record is there, and what is open to PUBLIC.
+  - R8-3: both ended-transaction messages read public.schema_migrations before saying recorded or not.
+  - R8-4: the header states the limit (something a file leaves that acts on a later write by another role) under what is not claimed.
+  - R8-6: dead `timedOut` assertion and field removed; afterAll has a 180 s timeout and one connection for all drops.
+  - Paired mutants of run 10: two tests with a hostile operator first on the migrating role's own search_path (name = name always true against the owner check; oid = oid matching any role against the default check).
+  - `set constraints all immediate` now runs for every file, not only from migration 0006 on.
+  - No migration added or changed. tests/migrator.db.test.ts went from 35 tests to 48.
+- Results: typecheck clean; 250 tests passed, 0 failed (8 files).
+- Mutation pass (builder) on scripts/migrate.mjs, each mutant in a copy with tests/migrator.db.test.ts, four at a time: 25 eligible, 23 killed, 2 survived, control passed. Survivors: the transaction id comparison after a successful rollback to the random savepoint (equivalent in practice, R9-3); unqualified operators alone (redundant with the forced search_path, known). Both run 10 pairs are killed. After the pass: 0 `zz_` databases, 0 `zz_` roles, no hook timeout in any of the 26 runs.
+- Claimed, under review at the time of the commit: that the migrator's words about a file match the database on the routes of R8-1 to R8-3.
+
+## 2026-12-08, review 9 (independent): APPROVE WITH FINDINGS
+
+- Reviewer: subagent `aa56317a60cf2e12c`, launched by the run 11 session, new to the code, worked in a clone at /tmp/review9 with its own databases and roles (prefix rv9_). Reviewed commit `b32c4036d0e58cc21cf4765c44e31fb3665a0669` against `2110378`.
+- What it reported running: typecheck (clean); the full suite on its own database (250 passed, 0 failed); tests/migrator.db.test.ts 7 times unmutated, 4 of them at once (48 passed each time); its own reproductions of R8-1 to R8-3 as a non-superuser owner; honest files (a deferred foreign key, savepoints) unchanged in behaviour; no-op and changed-file refusal unchanged; 16 of its own mutants; an em dash scan of the diff (none); a comparison of removed test lines (only the dead assertion).
+- R8-1, R8-2, R8-3, R8-4, R8-6 and both paired-mutant tests: verified fixed. For R8-6 it saw 0 databases and 0 roles left after four copies at once and after its mutant batches; it did not reproduce the leftover on the parent, so the cause rests on the builder's measurement above.
+- New findings: R9-1 (medium) exit 0 "1 applied" with a record only the migrator's session can see, by row level security tied to the backend pid or by a view with an INSTEAD OF trigger in place of the table; the next run then tries to apply the file again and fails. R9-2 (low) the post-commit message is untrue when the record is changed at commit instead of removed. R9-3 (low) the transaction id comparison on the error path is untested (equivalent in practice). Not a regression from the parent in any of the three.
+- Reviewer mutants: 16 eligible, 14 killed, 2 survived (isMine with one or more rows, equivalent because name is the primary key; the comparison of R9-3).
+- Not run by the reviewer: PREPARE TRANSACTION (max_prepared_transactions is 0; recorded as R9-4, unknown), files run by a superuser, a connection killed inside a file.
+- The reviewer dropped its databases and roles and ran over its 12 minute budget (about 8 minutes of tool time reported by the harness).
+
+## 2026-12-08, run 11 close
+
+- Merged `fix/review-8-migrator-record-and-messages` into `develop` after review 9. The merged code is the reviewed commit; only records were added after it. Review 9's findings are NOT fixed in this run, so there is no unreviewed fix in `develop`. Pushed both.
+- Correction to this run's claim: the migrator's words match the database on the routes review 8 named. "1 applied" is still untrue to a later run on the two routes of R9-1, and one post-commit sentence is untrue on the route of R9-2.
+- Open defects after this run: 3 medium, 13 low, 2 unknown; no critical or high.
+- Parity rows changed: none. 0 rows verified against Lightspeed; this run had no Lightspeed access.
+- Playbook: rule 18 changed (a read-back by the writing session is evidence only for that session; check the thing read is the plain table, and read from a second connection in the test).
+- Next run should do first, in this order:
+  1. Check Lightspeed access (ENVIRONMENT.md) and record the result.
+  2. V2f, test first, one small slice: R9-1 (a structure check of public.schema_migrations under the forced search_path, inside the file's transaction and after the commit; review 9's two files as tests, each also read from a second connection as the owner), R9-2 (post-commit wording for a changed record), R9-3 (one comment). Mutation pass four at a time is safe now. New reviewer.
+  3. Then V2c (R3-5 with N3 and N4), whatever that review finds, unless it finds a medium or worse: this was the sixth migrator round and the reach of each new finding has shrunk to hostile migration files, which a person reviews before they are applied.
