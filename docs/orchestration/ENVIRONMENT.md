@@ -26,9 +26,14 @@ Sales cannot be deleted, so the scratch database grows with every test run. It i
 
 ## Lightspeed
 
-- `LS_PERSONAL_TOKEN` in the environment: read-only GET requests to `https://gonzosbar.retail.lightspeed.app/api/2.0/`. If it is not set, do not ask for it and do not look for it anywhere else.
-- A browser signed in to Lightspeed is usually not available to an unattended run. Never enter a password or submit a sign-in form.
-- Without either, work from `docs/reference/` and Lightspeed's published documentation, and mark parity rows as built, not verified.
+Access is read-only and comes from the cloud environment, in one of two ways. Check both at the start of a run:
+
+1. A network secret on the environment. The token never enters the workspace: the environment adds it to requests for `gonzosbar.retail.lightspeed.app`. Test with a plain request and no Authorization header: `curl -s -o /dev/null -w '%{http_code}' 'https://gonzosbar.retail.lightspeed.app/api/2.0/outlets'`. A 200 means access is in place.
+2. `LS_PERSONAL_TOKEN` as an environment variable. Send it as `Authorization: Bearer`. Never print or commit it.
+
+GET requests only. If neither works, do not ask for a token and do not look for one anywhere else: work from `docs/reference/` and Lightspeed's published documentation, and mark parity rows as built, not verified. Record in the ledger which kind of access the run had.
+
+A browser signed in to Lightspeed is usually not available to an unattended run. Never enter a password or submit a sign-in form.
 
 ## Git
 

@@ -10,7 +10,7 @@ A POS that does everything Gonzo's does in Lightspeed Retail (X-Series), store `
 
 Before building or verifying any function, check how Lightspeed does it. Use, in this order:
 
-1. The live account through the API, read-only, when the environment variable `LS_PERSONAL_TOKEN` is set: `https://gonzosbar.retail.lightspeed.app/api/2.0/<endpoint>` with `Authorization: Bearer`. GET requests only. Never write to Lightspeed. Never print or commit the token.
+1. The live account through the API, read-only, when the environment provides access (a network secret that needs no header from you, or the environment variable `LS_PERSONAL_TOKEN`; see docs/orchestration/ENVIRONMENT.md for the check): `https://gonzosbar.retail.lightspeed.app/api/2.0/<endpoint>` with `Authorization: Bearer`. GET requests only. Never write to Lightspeed. Never print or commit the token.
 2. The signed-in Lightspeed back office in the browser, read-only, when a browser is connected and already signed in. Never enter a password.
 3. Lightspeed's published X-Series API and help documentation.
 4. `docs/reference/lightspeed-api.md` in this repo (the endpoint survey from Mike's daily stock project).
